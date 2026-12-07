@@ -97,6 +97,10 @@ final class PlayerManager: NSObject, ObservableObject {
     private var lastPublishedProgress: Double = -1
     private var lastPersistedProgress: Double = -1
     private var lastNowPlayingArtworkKey: String?
+    /// 锁屏歌词：当前歌曲的歌词行与正在唱的一行（显示在锁屏标题行）。
+    private var lockLyricLines: [LyricLine] = []
+    private var lockLyricSongKey: String?
+    private var lockLyricText: String?
     /// 酷狗高音质地址在部分账号/系统上会返回但无法由 AVPlayer 打开；每首歌只自动降级一次。
     private var kugouStandardFallbackSongKey: String?
     /// 第三方地址偶发过期或节点不可用时，按失败域名重试，避免同一节点反复进入播放器。
@@ -1113,6 +1117,7 @@ final class PlayerManager: NSObject, ObservableObject {
                 if abs(time.seconds - self.lastPublishedProgress) >= 0.18 {
                     self.lastPublishedProgress = time.seconds
                     self.progress = time.seconds
+                    self.refreshLockLyric()
                     if abs(time.seconds - self.lastPersistedProgress) >= 2.0 {
                         self.lastPersistedProgress = time.seconds
                         self.savePersistedPlaybackState()
@@ -1619,11 +1624,52 @@ final class PlayerManager: NSObject, ObservableObject {
 
     // MARK: - 系统正在播放
 
+    /// 锁屏歌词：切歌时加载歌词，正在唱的一行显示在锁屏标题行，
+    /// 歌名和歌手移到歌手行；没有歌词时显示正常歌名歌手。
+    private func loadLockLyrics(for song: Song) {
+        lockLyricSongKey = song.identityKey
+        lockLyricLines = []
+        lockLyricText = nil
+        Task { [weak self] in
+            let raw: String?
+            switch song.source {
+            case .netease:
+                raw = try? await NetEaseAPI.shared.lyric(id: song.id)
+            case .qq:
+                if let mid = song.qqMid, !mid.isEmpty {
+                    raw = try? await QQMusicAPI.shared.lyric(songmid: mid)
+                } else {
+                    raw = nil
+                }
+            case .kugou:
+                raw = await KugouMusicAPI.shared.lyric(hash: song.kugouHash ?? "", duration: song.duration)
+            }
+            guard let self, self.lockLyricSongKey == song.identityKey,
+                  let raw, !raw.isEmpty else { return }
+            self.lockLyricLines = LyricParser.parse(raw).filter { !$0.text.isEmpty }
+            self.refreshLockLyric()
+        }
+    }
+
+    private func refreshLockLyric() {
+        guard let song = currentSong, lockLyricSongKey == song.identityKey,
+              !lockLyricLines.isEmpty else { return }
+        let current = lockLyricLines.last(where: { $0.time <= progress })?.text
+        if current != lockLyricText {
+            lockLyricText = current
+            updateNowPlaying()
+        }
+    }
+
     private func updateNowPlaying() {
         guard let song = currentSong else { return }
+        if lockLyricSongKey != song.identityKey {
+            loadLockLyrics(for: song)
+        }
+        let lyric = lockLyricSongKey == song.identityKey ? lockLyricText : nil
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.name,
-            MPMediaItemPropertyArtist: song.artists,
+            MPMediaItemPropertyTitle: lyric ?? song.name,
+            MPMediaItemPropertyArtist: lyric == nil ? song.artists : "\(song.name) · \(song.artists)",
             MPMediaItemPropertyAlbumTitle: song.album,
             MPMediaItemPropertyPlaybackDuration: max(duration, song.duration),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: progress,
