@@ -1169,6 +1169,39 @@ final class QQMusicAPI {
         return Array(songs.prefix(limit))
     }
 
+    /// QQ 猜你喜欢：官方电台 id=99，按账号口味连续推荐，需要登录。
+    func guessYouLike(limit: Int = 15) async throws -> [Song] {
+        let qqAuth = QQMusicAuth.shared
+        let payload: [String: Any] = [
+            "comm": ["ct": 19, "cv": 1859, "uin": qqAuth.uin, "format": "json"],
+            "req_1": [
+                "module": "music.radioProxy.MbTrackRadioSvr",
+                "method": "get_radio_track",
+                "param": ["id": 99, "firstplay": 1, "num": limit],
+            ],
+        ]
+        let json = try await musicu(payload, cookie: qqAuth.isLoggedIn ? qqAuth.cookieHeader : "", timeout: 10)
+        let data = (json["req_1"] as? [String: Any])?["data"] as? [String: Any] ?? [:]
+        let tracks = data["tracks"] as? [[String: Any]] ?? []
+        return tracks.compactMap { song(from: Self.unwrapSong($0)) }
+    }
+
+    private static func unwrapSong(_ item: [String: Any]) -> [String: Any] {
+        if item["songmid"] != nil || item["mid"] != nil || item["songname"] != nil {
+            return item
+        }
+        for key in ["songInfo", "songinfo", "track_info", "trackInfo", "data", "song"] {
+            if let nested = item[key] as? [String: Any] {
+                let unwrapped = unwrapSong(nested)
+                if unwrapped["songmid"] != nil || unwrapped["mid"] != nil || unwrapped["songname"] != nil {
+                    return unwrapped
+                }
+            }
+        }
+        return item
+    }
+
+
     /// 用户歌单（创建 + 收藏合并）。
     /// 微信网页登录可能没有 QQ uin，优先使用带微信 Cookie 的官方 GetUserPlaylist 接口，
     /// 同时保留旧版 fcg 接口作为 QQ 登录和部分旧账号的快速通道。
@@ -1847,3 +1880,4 @@ private struct SeededRNG: RandomNumberGenerator {
         return state
     }
 }
+    
