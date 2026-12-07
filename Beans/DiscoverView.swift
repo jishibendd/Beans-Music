@@ -696,7 +696,7 @@ struct DiscoverView: View {
         } else if source == .kugou {
             kugouRecommendationCards
         } else {
-            dailySongCards
+            qqRecommendationCards
         }
     }
 
@@ -726,6 +726,40 @@ struct DiscoverView: View {
                         loadingKey: "kugouFM"
                     ) {
                         startKugouPersonalFM()
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+            .padding(.trailing, isNativeClean ? -24 : 0)
+        }
+    }
+
+    private var qqRecommendationCards: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "推荐")
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    neteaseRecommendationCard(
+                        title: "每日推荐",
+                        subtitle: dailyRecommendationSubtitle,
+                        icon: "calendar",
+                        coverURL: dailySongs.first?.coverURL,
+                        gradient: [Color(red: 0.95, green: 0.36, blue: 0.28), Color(red: 0.96, green: 0.68, blue: 0.30)],
+                        loadingKey: nil
+                    ) {
+                        BeansHaptics.tap()
+                        openRoute(DiscoverRoute.dailySongs(dailySongs))
+                    }
+
+                    neteaseRecommendationCard(
+                        title: "猜你喜欢",
+                        subtitle: "根据你的口味，一首接一首",
+                        icon: "wave.3.right.circle.fill",
+                        coverURL: nil,
+                        gradient: [Color(red: 0.08, green: 0.62, blue: 0.36), Color(red: 0.18, green: 0.78, blue: 0.52)],
+                        loadingKey: "qqGuess"
+                    ) {
+                        startQQGuessYouLike()
                     }
                 }
                 .padding(.vertical, 3)
@@ -972,6 +1006,34 @@ struct DiscoverView: View {
                 await MainActor.run {
                     BeansLogger.shared.log("酷狗私人漫游加载失败：\(error.localizedDescription)", level: .error)
                     ToastCenter.shared.show("私人漫游加载失败")
+                }
+            }
+        }
+    }
+
+    private func startQQGuessYouLike() {
+        guard QQMusicAuth.shared.isLoggedIn else {
+            ToastCenter.shared.show("请先登录 QQ 音乐")
+            return
+        }
+        guard recommendationActionLoading == nil else { return }
+        recommendationActionLoading = "qqGuess"
+        Task {
+            defer { Task { @MainActor in recommendationActionLoading = nil } }
+            do {
+                let songs = try await QQMusicAPI.shared.guessYouLike()
+                await MainActor.run {
+                    if songs.isEmpty {
+                        ToastCenter.shared.show("猜你喜欢暂时没有推荐")
+                    } else {
+                        player.play(songs: songs, startAt: 0)
+                        ToastCenter.shared.show("已开启猜你喜欢")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    BeansLogger.shared.log("QQ 猜你喜欢加载失败：\(error.localizedDescription)", level: .error)
+                    ToastCenter.shared.show("猜你喜欢加载失败")
                 }
             }
         }
