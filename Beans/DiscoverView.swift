@@ -646,17 +646,13 @@ struct DiscoverView: View {
 
     private var recommendationSkeletonCount: Int {
         if dailySongsListStyle { return 4 }
-        if source == .qq { return 1 }
-        return source == .kugou ? 2 : 3
+        return source == .netease ? 3 : 2
     }
 
     private var recommendationSkeletonSize: CGSize {
         if dailySongsListStyle {
             let side = isNativeClean ? 156.0 : 108.0
             return CGSize(width: side, height: side)
-        }
-        if source == .qq {
-            return CGSize(width: isNativeClean ? 304 : 278, height: isNativeClean ? 172 : 160)
         }
         let side = isNativeClean ? 172.0 : 160.0
         return CGSize(width: side, height: side)
@@ -1270,12 +1266,10 @@ struct DiscoverView: View {
         emphasized: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let cardWidth: CGFloat = title == "每日推荐" && source == .qq
-            ? (isNativeClean ? 304 : 278)
-            : (emphasized ? (isNativeClean ? 172 : 160) : (isNativeClean ? 160 : 148))
-        let cardHeight: CGFloat = title == "每日推荐" && source == .qq
-            ? (isNativeClean ? 172 : 160)
-            : (emphasized ? (isNativeClean ? 172 : 160) : (isNativeClean ? 160 : 148))
+        // All recommendation cards share one size (like Kugou's row):
+        // QQ 每日推荐 / 猜你喜欢 match 私人漫游 exactly.
+        let cardWidth: CGFloat = emphasized ? (isNativeClean ? 172 : 160) : (isNativeClean ? 160 : 148)
+        let cardHeight: CGFloat = cardWidth
         Button(action: action) {
             ZStack(alignment: .bottomLeading) {
                 if let coverURL {
