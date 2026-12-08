@@ -185,9 +185,6 @@ struct DiscoverView: View {
                         if shouldShowRemoteAnnouncementBanner {
                             remoteAnnouncementBanner
                         }
-                        if !hidePlatformPicker && !isNativeClean && source != .bilibili {
-                            providerPicker
-                        }
                         if let errorMessage {
                             ErrorStateView(message: errorMessage) {
                                 Task { await load(force: true) }
@@ -417,20 +414,34 @@ struct DiscoverView: View {
     }
 
     private var bilibiliHeader: some View {
-        HStack(spacing: 12) {
-            Image("BrandBilibili").resizable().scaledToFit().frame(width: 30, height: 30)
-            Text("哔哩哔哩").font(BeansFont.appFont(24, .bold)).foregroundStyle(Color.beansLabel)
-                .onLongPressGesture { showHomePlatformMenu = true }
+        HStack(spacing: 10) {
+            if !hidePlatformPicker { platformCircleButton }
             Spacer(minLength: 4)
-            if !hidePlatformPicker { nativeHomeProviderMenu }
             homeProfileButton
         }
         .padding(.top, 8)
     }
 
-    /// 顶部问候区：大标题 + 刷新按钮
+    /// 顶部栏（2.0.3 样式）：左上角圆形平台图标点按切换平台，右上角头像；下方为问候区。
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                if !hidePlatformPicker { platformCircleButton }
+                Spacer()
+                if !homeHeaderHideSort {
+                    GlassIconButton(systemName: "arrow.up.arrow.down") {
+                        BeansHaptics.tap()
+                        showSectionSort = true
+                    }
+                }
+                if !homeHeaderHideRefresh {
+                    GlassIconButton(systemName: "arrow.clockwise") {
+                        BeansHaptics.tap()
+                        Task { await load(force: true) }
+                    }
+                }
+                homeProfileButton
+            }
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -471,28 +482,6 @@ struct DiscoverView: View {
                                     )
                                     .fixedSize(horizontal: false, vertical: true)
                                     .offset(y: greetingLineOffsetY(index))
-                                if index == 0 && !homePlatformHintDismissed {
-                                    Button {
-                                        homePlatformHintDismissed = true
-                                        UserDefaults.standard.set(true, forKey: "beans.homePlatformHintDismissed.v2")
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "hand.tap")
-                                                .font(.system(size: 10, weight: .semibold))
-                                            Text("长按推荐区域切换平台")
-                                                .font(BeansFont.appFont(10, .medium))
-                                        }
-                                        .foregroundStyle(Color.beansComment)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background {
-                                            Capsule(style: .continuous)
-                                                .fill(Color.beansGlassFill.opacity(0.72))
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("关闭平台切换提示")
-                                }
                             }
                         }
                     }
@@ -517,25 +506,6 @@ struct DiscoverView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer()
-                HStack(spacing: 10) {
-                    homeProfileButton
-                    if isNativeClean && !hidePlatformPicker {
-                        nativeHomeProviderMenu
-                    }
-                    if !homeHeaderHideSort {
-                        GlassIconButton(systemName: "arrow.up.arrow.down") {
-                            BeansHaptics.tap()
-                            showSectionSort = true
-                        }
-                    }
-                    if !homeHeaderHideRefresh {
-                        GlassIconButton(systemName: "arrow.clockwise") {
-                            BeansHaptics.tap()
-                            Task { await load(force: true) }
-                        }
-                    }
-                }
             }
         }
         .padding(.top, isNativeClean ? 4 : 8)
@@ -549,55 +519,13 @@ struct DiscoverView: View {
         }
     }
 
-    /// 平台选择（网易云 / QQ音乐 / 酷狗音乐，样式与搜索页一致）
-    private var providerPicker: some View {
-        HStack(spacing: 4) {
-            ForEach(homeProviders) { p in
-                Button {
-                    BeansHaptics.tap()
-                    if source != p { homeSourceRaw = p.rawValue }
-                } label: {
-                    HStack(spacing: 6) {
-                        if let imageName = p.brandImageName {
-                            Image(imageName)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 14, height: 14)
-                        } else {
-                            Image(systemName: p.icon)
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        Text(LocalizedStringKey(p.rawValue))
-                            .font(BeansFont.appFont(13, .semibold))
-                    }
-                    .foregroundStyle(source == p ? Color.white : Color.beansComment)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background {
-                        if source == p {
-                            Capsule().fill(p.tint)
-                        } else {
-                            Capsule().fill(.clear)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background {
-            if isNativeClean {
-                BeansSurface(shape: Capsule())
-            } else {
-                BeansGlass(shape: Capsule())
-            }
-        }
-        .clipShape(Capsule())
-        .beansCardShadow(radius: isNativeClean ? 2 : 6, y: isNativeClean ? 1 : 2)
+    /// 2.0.3 样式平台切换：左上角圆形当前平台图标，点按弹出平台菜单（无分段条）。
+    /// 平台列表与状态沿用 homeProviders / homeSourceRaw，含网易云/QQ/酷狗/汽水/哔哩哔哩（以启用设置为准）。
+    private var platformLogoSize: CGFloat {
+        (source == .qishui || source == .bilibili) ? 38 : 52
     }
 
-    /// Apple 简洁样式使用和搜索页一致的右上角快捷平台菜单，避免顶部再占一整行。
-    private var nativeHomeProviderMenu: some View {
+    private var platformCircleButton: some View {
         Menu {
             ForEach(homeProviders) { provider in
                 Button {
@@ -611,28 +539,42 @@ struct DiscoverView: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
+            Group {
                 if let imageName = source.brandImageName {
+                    // 品牌图多为带白边的方形图标，放大裁圆让平台色填满圆圈（汽水/B站图无白边，不放大）。
                     Image(imageName)
                         .resizable()
-                        .scaledToFit()
-                        .frame(width: 15, height: 15)
+                        .scaledToFill()
+                        .frame(width: platformLogoSize, height: platformLogoSize)
+                        .frame(width: 38, height: 38)
+                        .clipShape(Circle())
                 } else {
-                    Image(systemName: source.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                    Circle()
+                        .fill(source.tint)
+                        .frame(width: 38, height: 38)
+                        .overlay {
+                            Image(systemName: source.icon)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                        }
                 }
-                Text(LocalizedStringKey(source.rawValue))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
             }
-            .font(BeansFont.appFont(12, .semibold))
-            .foregroundStyle(Color.beansComment)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background { BeansSurface(shape: Capsule()) }
+            .overlay {
+                Circle().strokeBorder(source.tint, lineWidth: 1)
+            }
+            .padding(4)
+            .background {
+                BeansGlass(shape: Circle(), forceLiquid: true)
+            }
+            .clipShape(Circle())
+            .contentShape(Circle())
+            .frame(width: 46, height: 46)
+            .fixedSize()
         }
+        .buttonStyle(.plain)
         .disabled(homeProviders.count < 2)
+        .accessibilityLabel("切换平台，当前\(source.rawValue)")
+        .animation(.easeInOut(duration: 0.2), value: source)
     }
 
     private var greeting: String {
