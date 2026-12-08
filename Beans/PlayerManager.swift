@@ -188,10 +188,10 @@ final class PlayerManager: NSObject, ObservableObject {
     private var thirdPartyRetryExcludedHostsBySong: [String: Set<String>] = [:]
     /// 记录已经交给 AVPlayer 的第三方音质，失败后选择下一个更低档位。
     private var attemptedThirdPartyQualitiesBySong: [String: Set<String>] = [:]
-    private var activeThirdPartyQuality: ThirdPartyAudioQuality?
+    @Published private(set) var activeThirdPartyQuality: ThirdPartyAudioQuality?
     /// 记录 QQ 官方 vkey 已经尝试过的 BR，官方地址实际打不开时继续换档位。
     private var attemptedQQOfficialBRsBySong: [String: Set<String>] = [:]
-    private var activeQQOfficialBR: String?
+    @Published private(set) var activeQQOfficialBR: String?
     private var bilibiliPlaybackAlternatives: [URL] = []
     private var bilibiliRetryScheduled = false
     /// KVO 与 AVPlayerItemFailedToPlayToEndTime 可能同时报告同一次失败。
@@ -305,6 +305,36 @@ final class PlayerManager: NSObject, ObservableObject {
 
     var currentSong: Song? {
         queue.indices.contains(currentIndex) ? queue[currentIndex] : nil
+    }
+
+    /// 播放页音质徽标文案：优先显示实际播放流的音质
+    /// （第三方解析结果 / QQ 官方实际档位），未知时回退到当前设置音质。
+    var currentQualityLabel: String {
+        if let quality = activeThirdPartyQuality {
+            return Self.qualityBadgeLabel(quality)
+        }
+        if let br = activeQQOfficialBR {
+            switch br {
+            case "F000": return beansLocalized("无损", "Lossless")
+            case "M800": return beansLocalized("高品质", "High")
+            default: return beansLocalized("标准", "Standard")
+            }
+        }
+        if PlaybackSourcePreference.current == .thirdParty {
+            return Self.qualityBadgeLabel(NetworkAudioQuality.thirdPartyPreferred)
+        }
+        switch NetworkAudioQuality.officialPreferred {
+        case .higher: return beansLocalized("高品质", "High")
+        case let quality: return quality.displayName
+        }
+    }
+
+    private static func qualityBadgeLabel(_ quality: ThirdPartyAudioQuality) -> String {
+        switch quality {
+        case .flac: return beansLocalized("无损", "Lossless")
+        case .flac24bit: return beansLocalized("无损 24 位", "Lossless 24-bit")
+        default: return quality.displayName
+        }
     }
 
     /// 当前实际播放顺序中、当前歌曲之后尚未播放的项目。

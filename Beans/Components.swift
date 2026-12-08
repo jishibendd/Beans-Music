@@ -33,6 +33,182 @@ struct FavoriteHeartView: View {
         }
     }
 }
+
+/// 播放页音质徽标（Apple Music 式小胶囊）：进度条下方居中显示当前音质，
+/// 点开可切换官方 / 第三方音质设置（下一首生效）。
+struct PlaybackQualityBadge: View {
+    @EnvironmentObject private var player: PlayerManager
+    // 监听音质设置变化，徽标文案随设置即时刷新。
+    @AppStorage("beans.audioQuality") private var officialQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(NetworkAudioQuality.wifiOfficialKey) private var wifiOfficialQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(NetworkAudioQuality.cellularOfficialKey) private var cellularOfficialQualityRaw = BeansAudioQuality.higher.rawValue
+    @AppStorage(ThirdPartyAudioQuality.storageKey) private var thirdPartyQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
+    @AppStorage(NetworkAudioQuality.wifiThirdPartyKey) private var wifiThirdPartyQualityRaw = ThirdPartyAudioQuality.flac.rawValue
+    @AppStorage(NetworkAudioQuality.cellularThirdPartyKey) private var cellularThirdPartyQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
+    @State private var showQualityPicker = false
+
+    var foreground: Color = .white.opacity(0.85)
+
+    var body: some View {
+        Button {
+            BeansHaptics.tap()
+            showQualityPicker = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(player.currentQualityLabel)
+                    .font(BeansFont.appFont(11, .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(foreground.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(foreground.opacity(0.28), lineWidth: 0.8))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(beansLocalized("当前音质 \(player.currentQualityLabel)，点按切换音质", "Current quality \(player.currentQualityLabel), tap to change"))
+        .sheet(isPresented: $showQualityPicker) {
+            PlaybackQualityPickerSheet()
+                .presentationDetents([.height(340)])
+                .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+/// 徽标点开的音质选择弹层：写入与「我的」页相同的设置键，
+/// 开启按网络区分时写当前网络对应的键。
+private struct PlaybackQualityPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("beans.audioQuality") private var officialQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(NetworkAudioQuality.wifiOfficialKey) private var wifiOfficialQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(NetworkAudioQuality.cellularOfficialKey) private var cellularOfficialQualityRaw = BeansAudioQuality.higher.rawValue
+    @AppStorage(ThirdPartyAudioQuality.storageKey) private var thirdPartyQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
+    @AppStorage(NetworkAudioQuality.wifiThirdPartyKey) private var wifiThirdPartyQualityRaw = ThirdPartyAudioQuality.flac.rawValue
+    @AppStorage(NetworkAudioQuality.cellularThirdPartyKey) private var cellularThirdPartyQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text(beansLocalized("播放音质", "Playback Quality"))
+                    .font(BeansFont.appFont(17, .bold))
+                    .foregroundStyle(Color.beansLabel)
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Color.beansComment)
+                }
+                .buttonStyle(.plain)
+            }
+
+            qualityGroup(title: beansLocalized("官方音质", "Official")) {
+                ForEach(BeansAudioQuality.allCases) { quality in
+                    qualityPill(
+                        label: quality == .higher ? beansLocalized("高品质", "High") : quality.displayName,
+                        selected: NetworkAudioQuality.officialPreferred == quality
+                    ) {
+                        setOfficialQuality(quality)
+                    }
+                }
+            }
+
+            qualityGroup(title: beansLocalized("第三方音源音质", "Third-party")) {
+                ForEach(ThirdPartyAudioQuality.allCases) { quality in
+                    qualityPill(
+                        label: quality.displayName,
+                        selected: NetworkAudioQuality.thirdPartyPreferred == quality
+                    ) {
+                        setThirdPartyQuality(quality)
+                    }
+                }
+            }
+
+            Text(beansLocalized("切换后下一首生效；不可用时自动降级。", "Applies from the next song; downgrades automatically when unavailable."))
+                .font(BeansFont.appFont(11))
+                .foregroundStyle(Color.beansComment)
+
+            Spacer(minLength: 0)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func qualityGroup<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title)
+                .font(BeansFont.appFont(13, .semibold))
+                .foregroundStyle(Color.beansLabel)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    content()
+                }
+                .padding(.vertical, 1)
+            }
+        }
+    }
+
+    private func qualityPill(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            BeansHaptics.select()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                Text(label)
+                    .font(BeansFont.appFont(12, .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.black.opacity(0.82) : Color.beansLabel)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(
+                Capsule().fill(selected ? Color.beansAmber : Color.primary.opacity(0.07))
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var connectionAware: Bool {
+        UserDefaults.standard.bool(forKey: NetworkAudioQuality.connectionAwareKey)
+    }
+
+    private func setOfficialQuality(_ quality: BeansAudioQuality) {
+        if connectionAware {
+            switch BeansNetworkStatus.shared.connectionKind {
+            case .wifi: wifiOfficialQualityRaw = quality.rawValue
+            case .cellular: cellularOfficialQualityRaw = quality.rawValue
+            case .other, .unavailable: officialQualityRaw = quality.rawValue
+            }
+        } else {
+            officialQualityRaw = quality.rawValue
+        }
+    }
+
+    private func setThirdPartyQuality(_ quality: ThirdPartyAudioQuality) {
+        if connectionAware {
+            switch BeansNetworkStatus.shared.connectionKind {
+            case .wifi: wifiThirdPartyQualityRaw = quality.rawValue
+            case .cellular: cellularThirdPartyQualityRaw = quality.rawValue
+            case .other, .unavailable: thirdPartyQualityRaw = quality.rawValue
+            }
+        } else {
+            thirdPartyQualityRaw = quality.rawValue
+        }
+    }
+}
+
 import CoreImage.CIFilterBuiltins
 
 private struct BeansSettingsPerformanceModeKey: EnvironmentKey {

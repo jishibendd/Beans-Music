@@ -3438,6 +3438,8 @@ struct PlayerView: View {
                     .foregroundStyle(timeColor)
                     .frame(minWidth: 34, alignment: .leading)
                 Spacer(minLength: 0)
+                PlaybackQualityBadge(foreground: timeColor)
+                Spacer(minLength: 0)
                 Text(beansTimeString(clock.duration))
                     .font(BeansFont.appFont(10, .regular, .monospaced))
                     .foregroundStyle(timeColor)
@@ -5454,6 +5456,8 @@ private struct VinylScrubber: View {
 
             HStack {
                 Text(beansTimeString(currentProgress))
+                Spacer(minLength: 0)
+                PlaybackQualityBadge()
                 Spacer(minLength: 0)
                 Text(beansTimeString(clock.duration))
             }

@@ -1199,6 +1199,8 @@ struct ReferenceScrubber: View {
             HStack {
                 Text(beansTimeString(scrubbing ? scrubValue : clock.progress))
                 Spacer()
+                PlaybackQualityBadge()
+                Spacer()
                 Text(beansTimeString(max(clock.duration, player.currentSong?.duration ?? 0)))
             }
             .font(BeansFont.appFont(11, .regular, .monospaced))
