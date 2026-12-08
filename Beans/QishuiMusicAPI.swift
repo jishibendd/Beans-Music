@@ -397,14 +397,40 @@ final class QishuiMusicAPI: ObservableObject {
         let url: String
         let bitrate: Int
         let size: Int
+        let quality: String
+        let format: String
         let playAuth: String
+
+        /// Qishui gear rank: spatial 全景声 > jymaster 超清母带 >
+        /// hi_res 录音室 > jyeffect 高清臻音 > lossless 无损 >
+        /// highest > higher > medium. Unknown gears rank by bitrate
+        /// below medium; a lossless format with no gear name counts
+        /// as lossless.
+        var rank: Int {
+            let name = quality.lowercased().replacingOccurrences(of: "_", with: "")
+            if name.contains("spatial") { return 8 }
+            if name.contains("jymaster") { return 7 }
+            if name.contains("hires") { return 6 }
+            if name.contains("jyeffect") { return 5 }
+            if name.contains("lossless") { return 4 }
+            if name.contains("highest") { return 3 }
+            if name.contains("higher") { return 2 }
+            if name.contains("medium") { return 1 }
+            let fmt = format.lowercased()
+            if fmt.contains("flac") || fmt.contains("alac") || fmt.contains("ape") || fmt.contains("wav") { return 4 }
+            if bitrate >= 256_000 { return 3 }
+            if bitrate >= 160_000 { return 2 }
+            return bitrate > 0 ? 1 : 0
+        }
     }
 
     /// Resolve a playable URL (remote, or a decrypted local file).
     func playbackURL(trackID: String) async throws -> URL {
         let streams = try await playbackStreams(trackID: trackID)
-        // Prefer the best unencrypted stream; decrypt only when needed.
-        let sorted = streams.sorted { ($0.playAuth.isEmpty ? 1 : 0, $0.bitrate) > ($1.playAuth.isEmpty ? 1 : 0, $1.bitrate) }
+        // Pick the highest gear regardless of encryption; encrypted
+        // streams are decrypted whole-file as before. On failure the
+        // loop falls through to the next-best stream.
+        let sorted = streams.sorted { ($0.rank, $0.bitrate, $0.size) > ($1.rank, $1.bitrate, $1.size) }
         var lastError: Error = QishuiError.unavailable
         for stream in sorted {
             do {
@@ -485,10 +511,21 @@ final class QishuiMusicAPI: ObservableObject {
                     let rawRate = [entry["bitrate"], entry["Bitrate"], entry["BitRate"], meta["bitrate"], meta["real_bitrate"]]
                         .lazy.map(number).first { $0 > 0 } ?? 0
                     let bitrate = rawRate > 0 && rawRate < 10_000 ? Int(rawRate * 1000) : Int(rawRate)
+                    let quality = string(entry["quality"] ?? entry["Quality"] ?? entry["definition"]
+                        ?? meta["quality"] ?? entry["gear_des_key"])
+                    let formats = [entry["codec_type"], meta["codec_type"], entry["format"],
+                                   entry["Format"], entry["vtype"], meta["format"]]
+                        .map(string).map { $0.lowercased() }
+                    let format = formats.first {
+                        ["flac", "alac", "ape", "wav", "aac", "mp3", "m4a", "ogg", "opus"]
+                            .contains(where: $0.contains)
+                    } ?? formats.first { !$0.isEmpty } ?? ""
                     candidates.append(Stream(
                         url: url.absoluteString,
                         bitrate: bitrate,
                         size: integer(number(entry["size"] ?? entry["Size"] ?? entry["file_size"] ?? meta["size"])),
+                        quality: quality,
+                        format: format,
                         playAuth: ownAuth
                     ))
                 }
