@@ -17,7 +17,7 @@ struct BilibiliFeedVideo: Identifiable, Codable {
 enum BilibiliExperience: String, CaseIterable, Identifiable {
     case listen
     case video
-    static let key = "beans.bilibili.experience"
+    static let key = "beans.bilibili.experience.v2"
     var id: String { rawValue }
     var title: String { self == .listen ? "听视频" : "看视频" }
 }
@@ -101,7 +101,7 @@ struct BilibiliHomeFeed: View {
     @ObservedObject private var store = BilibiliHomeFeedStore.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.sizeCategory) private var sizeCategory
-    @AppStorage(BilibiliExperience.key) private var mode = BilibiliExperience.listen.rawValue
+    @AppStorage(BilibiliExperience.key) private var mode = BilibiliExperience.video.rawValue
 
     private var columns: [GridItem] {
         if sizeCategory.isAccessibilityCategory { return [GridItem(.flexible())] }

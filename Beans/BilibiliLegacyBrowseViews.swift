@@ -100,7 +100,7 @@ struct BilibiliVideoRows: View {
     let items: [BilibiliFeedVideo]
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var navigation: BilibiliNavigationState
-    @AppStorage(BilibiliExperience.key) private var mode = BilibiliExperience.listen.rawValue
+    @AppStorage(BilibiliExperience.key) private var mode = BilibiliExperience.video.rawValue
 
     var body: some View {
         LazyVStack(spacing: 14) {
