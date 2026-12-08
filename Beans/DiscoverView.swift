@@ -77,7 +77,6 @@ struct DiscoverView: View {
     @AppStorage("beans.homeHeaderHideRefresh") private var homeHeaderHideRefresh = true
     @AppStorage("beans.homePlatformHintDismissed.v2") private var homePlatformHintDismissed = false
     @AppStorage("beans.homeWallpaperBlur") private var homeWallpaperBlur = 0.0
-    @AppStorage(PlatformPreferenceStore.hidePickerKey) private var hidePlatformPicker = false
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
     @AppStorage("beans.remoteAnnouncement.enabled") private var remoteAnnouncementEnabled = false
     @AppStorage("beans.remoteAnnouncement.text") private var remoteAnnouncementText = ""
@@ -415,7 +414,7 @@ struct DiscoverView: View {
 
     private var bilibiliHeader: some View {
         HStack(spacing: 10) {
-            if !hidePlatformPicker { platformCircleButton }
+            platformCircleButton
             Spacer(minLength: 4)
             homeProfileButton
         }
@@ -426,7 +425,7 @@ struct DiscoverView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
-                if !hidePlatformPicker { platformCircleButton }
+                platformCircleButton
                 Spacer()
                 if !homeHeaderHideSort {
                     GlassIconButton(systemName: "arrow.up.arrow.down") {
