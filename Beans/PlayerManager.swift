@@ -204,6 +204,8 @@ final class PlayerManager: NSObject, ObservableObject {
     private var qqThirdPartyFallbackSongKey: String?
     private var playbackConfirmationWorkItem: DispatchWorkItem?
     private var playbackStallWorkItem: DispatchWorkItem?
+    /// 地址已交给 AVPlayer 但长时间既不播放也不报错时的兜底看门狗。
+    private var playbackLoadWatchdogWorkItem: DispatchWorkItem?
     /// 提前解析下一首第三方地址，切歌时直接命中 UnblockService 的短缓存。
     private var thirdPartyPrefetchTask: Task<Void, Never>?
     private static let nowPlayingArtworkCache = NSCache<NSURL, UIImage>()
@@ -515,6 +517,12 @@ final class PlayerManager: NSObject, ObservableObject {
         guard ensurePlaybackAllowed() else { return }
         guard let player else {
             guard currentSong != nil else { return }
+            loadCurrent(resumeAt: progress)
+            return
+        }
+        // 上次解析/加载已经失败时，旧 item 再 playImmediately 也不会出声，
+        // 表现为停在 0:00 点播放没反应；必须重新走完整解析（含降级/换源）。
+        if loadFailed || player.currentItem?.status == .failed {
             loadCurrent(resumeAt: progress)
             return
         }
@@ -895,6 +903,11 @@ final class PlayerManager: NSObject, ObservableObject {
         thirdPartyRetryExcludedHostsBySong.removeValue(forKey: song.identityKey)
         attemptedThirdPartyQualitiesBySong.removeValue(forKey: song.identityKey)
         attemptedQQOfficialBRsBySong.removeValue(forKey: song.identityKey)
+        if !forceKugouStandard {
+            // 每次重新点播都允许再降级一次；否则同一首歌第二次播时
+            // 高音质地址打不开就直接失败、再也不试标准音质。
+            kugouStandardFallbackSongKey = nil
+        }
         activeThirdPartyQuality = nil
         activeQQOfficialBR = nil
         playbackRecoveryInFlightSongKey = nil
@@ -903,6 +916,8 @@ final class PlayerManager: NSObject, ObservableObject {
         failureAutoSkipWorkItem = nil
         playbackStallWorkItem?.cancel()
         playbackStallWorkItem = nil
+        playbackLoadWatchdogWorkItem?.cancel()
+        playbackLoadWatchdogWorkItem = nil
         thirdPartyPrefetchTask?.cancel()
         thirdPartyPrefetchTask = nil
         qqThirdPartyFallbackSongKey = nil
@@ -1123,16 +1138,19 @@ final class PlayerManager: NSObject, ObservableObject {
     ) async -> (String?, UnblockService.Resolved?) {
         var urlString: String?
         var resolved: UnblockService.Resolved?
-        let infos = try? await NetEaseAPI.shared.songURLInfo(ids: [song.id], level: quality.level)
-        var info = infos?[song.id]
-        if (info?.url == nil || info?.freeTrial == true), quality != .standard {
-            // 高音质拿不到时自动回落到标准音质
-            let fallback = try? await NetEaseAPI.shared.songURLInfo(ids: [song.id], level: "standard")
-            info = fallback?[song.id]
-        }
-        // 试听片段 / 无 URL 一律不直接播放，交给第三方解锁，避免"只能试听"
-        if let u = info?.url, info?.freeTrial != true {
-            urlString = u
+        // 逐档降级：Master 拿不到就试 Hi-Res/无损/极高……直到标准，
+        // 不能只跳标准一档（标准也可能无地址而中间档有）。
+        for tier in quality.fallbackChain {
+            let infos = try? await NetEaseAPI.shared.songURLInfo(ids: [song.id], level: tier.level)
+            guard let info = infos?[song.id] else { continue }
+            if info.freeTrial == true {
+                // 试听是会员限制，降到任何档位都还是试听，直接交第三方解锁。
+                break
+            }
+            if let u = info.url, !u.isEmpty {
+                urlString = u
+                break
+            }
         }
         if urlString == nil, enableUnblock {
             resolved = await UnblockService.resolve(
@@ -1625,6 +1643,34 @@ final class PlayerManager: NSObject, ObservableObject {
         isBuffering = false
         loadFailed = false
         startAudioSessionWatchdogIfNeeded()
+        // 看门狗：有些高音质地址 AVPlayer 既不失败也不进入 waiting，
+        // 就停在 0:00 无声。10 秒还没真正播起来就走同一条降级/换源链，
+        // 绝不静默卡住。用户中途暂停（isPlaying=false）则不触发。
+        playbackLoadWatchdogWorkItem?.cancel()
+        let watchdog = DispatchWorkItem { [weak self, weak player, weak item] in
+            guard let self,
+                  let player,
+                  let item,
+                  self.player === player,
+                  player.currentItem === item,
+                  self.currentSong?.identityKey == loadedSong.identityKey,
+                  self.isPlaying,
+                  !self.playbackConfirmed,
+                  self.progress <= resumeAt + 0.5 else { return }
+            if self.retryBilibiliIfNeeded(failedURL: url) { return }
+            if isThirdParty && self.retryThirdPartyIfNeeded(excludingHost: url.host) { return }
+            if !isThirdParty && self.retryQQOfficialIfNeeded() { return }
+            if !isThirdParty && self.fallbackQQToThirdPartyIfNeeded() { return }
+            if self.retryKugouAtStandardIfNeeded(error: item.error) { return }
+            // 网易云/汽水等没有专属重试的平台：走统一失败收尾，
+            // 里面会跨平台找同名歌，仍不行就提示并自动切下一首。
+            self.finishUnrecoverablePlaybackFailure(
+                song: loadedSong,
+                reason: "播放地址长时间未响应"
+            )
+        }
+        playbackLoadWatchdogWorkItem = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: watchdog)
         // 修复：播放次数原先在 loadCurrent 里预计数，URL 加载失败/手动重试也会 +1，
         // 导致统计异常；改为真正开始播放时计数，且同一首歌同一会话只计一次。
         if let song = currentSong, lastCountedSongID != song.identityKey {

@@ -32,10 +32,24 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 当前官方播放音质（默认 Hi-Res；服务端不可用时由各平台接口自行降级）。
+    /// 从高到低的降级链：所选档位拿不到可播地址时逐档向下试，
+    /// 不能因为 Master/Hi-Res 无会员就直接卡住不播。
+    var fallbackChain: [BeansAudioQuality] {
+        switch self {
+        case .standard: return [.standard]
+        case .higher: return [.higher, .standard]
+        case .exhigh: return [.exhigh, .higher, .standard]
+        case .lossless: return [.lossless, .exhigh, .higher, .standard]
+        case .hires: return [.hires, .lossless, .exhigh, .higher, .standard]
+        case .master: return [.master, .hires, .lossless, .exhigh, .higher, .standard]
+        }
+    }
+
+    /// 当前官方播放音质（默认极高；Hi-Res/Master 多数账号无会员拿不到，
+    /// 服务端不可用时按 fallbackChain 逐档降级）。
     static var current: BeansAudioQuality {
-        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.hires.rawValue
-        return BeansAudioQuality(rawValue: raw) ?? .hires
+        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.exhigh.rawValue
+        return BeansAudioQuality(rawValue: raw) ?? .exhigh
     }
 }
 

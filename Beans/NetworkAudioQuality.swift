@@ -14,7 +14,8 @@ enum NetworkAudioQuality {
            let quality = BeansAudioQuality(rawValue: raw) {
             return quality
         }
-        return .hires
+        // 默认极高：Hi-Res/Master 无会员基本拿不到地址，只会拖慢解析再降级。
+        return .exhigh
     }
 
     static var thirdPartyPreferred: ThirdPartyAudioQuality {

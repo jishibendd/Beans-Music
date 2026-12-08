@@ -1410,7 +1410,16 @@ final class KugouMusicAPI {
         }
         let hashes = Self.qualityHashCandidates(primary: primary, qualityHashes: qualityHashes, quality: requestedQuality)
         guard !hashes.isEmpty else { return nil }
-        return try await songURL(hashes: hashes, albumAudioId: albumAudioId, albumId: albumId, quality: requestedQuality)
+        if let url = try await songURL(hashes: hashes, albumAudioId: albumAudioId, albumId: albumId, quality: requestedQuality) {
+            return url
+        }
+        // 高音质（Master/Hi-Res）无会员时各通道都可能只回状态不回地址；
+        // 解析阶段就降到标准音质再试一轮，不要等 AVPlayer 失败才降级，
+        // 更不能直接判定无法播放。
+        guard requestedQuality != .standard else { return nil }
+        let standardHashes = Self.qualityHashCandidates(primary: primary, qualityHashes: qualityHashes, quality: .standard)
+        guard !standardHashes.isEmpty else { return nil }
+        return try await songURL(hashes: standardHashes, albumAudioId: albumAudioId, albumId: albumId, quality: .standard)
     }
 
     func songURL(hash: String, albumAudioId: String?, albumId: String?) async throws -> String? {
