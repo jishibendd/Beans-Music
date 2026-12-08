@@ -28,6 +28,8 @@ final class QishuiAPI: ObservableObject {
     static let shared = QishuiAPI()
     private init() {}
 
+    nonisolated static func stableID(_ value: String) -> Int { QishuiMusicAPI.stableID(value) }
+
     func searchSongs(
         keyword: String,
         limit: Int = 30,

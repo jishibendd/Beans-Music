@@ -770,7 +770,7 @@ final class QishuiMusicAPI: ObservableObject {
     // MARK: - Helpers
 
     /// Deterministic display id for 19-digit Qishui ids (hashValue is per-process).
-    static func stableID(_ value: String) -> Int {
+    nonisolated static func stableID(_ value: String) -> Int {
         var hash: UInt64 = 1469598103934665603
         for byte in value.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
         return Int(hash % 2_000_000_000) + 1
