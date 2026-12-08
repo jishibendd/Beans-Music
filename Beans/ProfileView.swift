@@ -1574,6 +1574,7 @@ struct AccountHubSheet: View {
     @EnvironmentObject private var auth: AuthStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var kugouAuth = KugouMusicAuth.shared
+    @ObservedObject private var qishuiAuth = QishuiMusicAPI.shared
     @ObservedObject private var bilibiliAuth = BilibiliAuth.shared
     @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
     @AppStorage("beans.language") private var languageRaw = AppLanguage.chinese.rawValue
@@ -1582,10 +1583,12 @@ struct AccountHubSheet: View {
     @State private var showNeteaseLogin = false
     @State private var showQQLogin = false
     @State private var showKugouLogin = false
+    @State private var showQishuiLogin = false
     @State private var showBilibiliLogin = false
     @State private var confirmNeteaseLogout = false
     @State private var confirmQQLogout = false
     @State private var confirmKugouLogout = false
+    @State private var confirmQishuiLogout = false
     @State private var confirmBilibiliLogout = false
 
     private var isEnglish: Bool { languageRaw == AppLanguage.english.rawValue }
@@ -1612,6 +1615,7 @@ struct AccountHubSheet: View {
                         if platformPrefs.isEnabled(SearchProvider.netease) { neteaseCard }
                         if platformPrefs.isEnabled(SearchProvider.qq) { qqCard }
                         if platformPrefs.isEnabled(SearchProvider.kugou) { kugouCard }
+                        if platformPrefs.isEnabled(SearchProvider.qishui) { qishuiCard }
                         if platformPrefs.isEnabled(SearchProvider.bilibili) {
                             bilibiliCard
                         }
@@ -1641,6 +1645,10 @@ struct AccountHubSheet: View {
             KugouLoginSheet()
                 .environmentObject(theme)
         }
+        .sheet(isPresented: $showQishuiLogin) {
+            QishuiLoginSheet()
+                .environmentObject(theme)
+        }
         .sheet(isPresented: $showBilibiliLogin) {
             BilibiliLoginSheet().environmentObject(theme)
         }
@@ -1665,6 +1673,14 @@ struct AccountHubSheet: View {
                 kugouAuth.logout()
                 WebLoginDataCleaner.clearKugou()
                 ToastCenter.shared.show("已退出酷狗音乐")
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("退出汽水音乐？", isPresented: $confirmQishuiLogout, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                qishuiAuth.logout()
+                NotificationCenter.default.post(name: .beansQishuiLoginDidUpdate, object: nil)
+                ToastCenter.shared.show("已退出汽水音乐")
             }
             Button("取消", role: .cancel) {}
         }
@@ -1832,6 +1848,43 @@ struct AccountHubSheet: View {
             .background {
                 BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+    }
+
+
+    private var qishuiCard: some View {
+        Button {
+            BeansHaptics.tap()
+            if qishuiAuth.isLoggedIn { confirmQishuiLogout = true } else { showQishuiLogin = true }
+        } label: {
+            HStack(spacing: 14) {
+                Image("BrandQishui")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("汽水音乐")
+                        .font(BeansFont.appFont(15, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                    Text(qishuiAuth.isLoggedIn ? qishuiAuth.nickname : "未登录 · App 扫码开启漫游")
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer()
+                Text(qishuiAuth.isLoggedIn ? "退出" : "登录")
+                    .font(BeansFont.appFont(13, .medium))
+                    .foregroundStyle(qishuiAuth.isLoggedIn ? Color.red : Color.beansAmber)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background { BeansSurface(shape: Capsule()) }
+            }
+            .padding(14)
+            .background { BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous)) }
             .contentShape(Rectangle())
         }
         .buttonStyle(GlassPressButtonStyle(scale: 0.97))

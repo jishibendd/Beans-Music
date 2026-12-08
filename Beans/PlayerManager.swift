@@ -171,6 +171,11 @@ final class PlayerManager: NSObject, ObservableObject {
     )
     private var lastNowPlayingArtworkKey: String?
     private var nowPlayingSongKey: String?
+    /// Lock-screen lyric: title line shows the current lyric, artist shows
+    /// "歌名 · 歌手". Artwork in nowPlayingInfo is never touched by refreshes.
+    private var lockLyricLines: [LyricLine] = []
+    private var lockLyricSongKey: String?
+    private var lockLyricText: String?
     private var nowPlayingInfo: [String: Any] = [:]
     private lazy var lockScreenArtwork: BeansLockScreenArtwork = {
         let artwork = BeansLockScreenArtwork()
@@ -1601,6 +1606,7 @@ final class PlayerManager: NSObject, ObservableObject {
             if time.seconds.isFinite {
                 self.recordListeningProgress(at: time.seconds, player: player)
                 self.lyricProgress = time.seconds
+                self.refreshLockLyric(at: time.seconds)
                 if abs(time.seconds - self.lastPublishedProgress) >= 0.18 {
                     self.lastPublishedProgress = time.seconds
                     self.progress = time.seconds
@@ -2704,10 +2710,14 @@ final class PlayerManager: NSObject, ObservableObject {
             return
         }
         guard let song = currentSong else { return }
+        if lockLyricSongKey != song.identityKey {
+            loadLockLyrics(for: song)
+        }
+        let lyric = lockLyricSongKey == song.identityKey ? lockLyricText : nil
         let sameSong = nowPlayingSongKey == song.identityKey
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.name,
-            MPMediaItemPropertyArtist: song.artists,
+            MPMediaItemPropertyTitle: lyric ?? song.name,
+            MPMediaItemPropertyArtist: lyric == nil ? song.artists : "\(song.name) · \(song.artists)",
             MPMediaItemPropertyAlbumTitle: song.album,
             MPMediaItemPropertyPlaybackDuration: max(duration, song.duration),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: progress,
@@ -2756,6 +2766,50 @@ final class PlayerManager: NSObject, ObservableObject {
         publishNowPlayingInfo()
     }
 
+    private func loadLockLyrics(for song: Song) {
+        lockLyricSongKey = song.identityKey
+        lockLyricLines = []
+        lockLyricText = nil
+        Task { [weak self] in
+            let raw: String?
+            switch song.source {
+            case .netease:
+                raw = (try? await NetEaseAPI.shared.lyric(id: song.id)) ?? nil
+            case .qq:
+                if let mid = song.qqMid {
+                    raw = (try? await QQMusicAPI.shared.lyric(songmid: mid)) ?? nil
+                } else { raw = nil }
+            case .kugou:
+                raw = await KugouMusicAPI.shared.lyric(hash: song.kugouHash ?? "", duration: song.duration)
+            case .qishui:
+                raw = (try? await QishuiAPI.shared.lyric(for: song)) ?? nil
+            default:
+                raw = nil
+            }
+            guard let self, self.lockLyricSongKey == song.identityKey,
+                  let raw, !raw.isEmpty else { return }
+            await MainActor.run {
+                guard self.lockLyricSongKey == song.identityKey else { return }
+                self.lockLyricLines = LyricParser.parse(raw).filter { !$0.text.isEmpty }
+                self.refreshLockLyric(at: self.progress)
+            }
+        }
+    }
+
+    /// Only Title/Artist change; artwork and other fields stay as published.
+    private func refreshLockLyric(at seconds: Double) {
+        guard let song = currentSong, lockLyricSongKey == song.identityKey,
+              !lockLyricLines.isEmpty, nowPlayingSongKey == song.identityKey else { return }
+        let current = lockLyricLines.last(where: { $0.time <= seconds })?.text
+        guard current != lockLyricText else { return }
+        lockLyricText = current
+        nowPlayingInfo[MPMediaItemPropertyTitle] = current ?? song.name
+        nowPlayingInfo[MPMediaItemPropertyArtist] = current == nil
+            ? song.artists : "\(song.name) · \(song.artists)"
+        nowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = seconds
+        publishNowPlayingInfo()
+    }
+
     /// 混音播放时只更新锁屏所需的轻量字段，避免重复下载或解码封面。
     /// 系统的 Now Playing 信息是全局单例，其他音乐 App 播放后需要重新声明当前内容。
     private func refreshNowPlayingOwnership() {
@@ -2791,6 +2845,9 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func clearNowPlayingInfo() {
+        lockLyricLines = []
+        lockLyricSongKey = nil
+        lockLyricText = nil
         lastNowPlayingArtworkKey = nil
         nowPlayingSongKey = nil
         nowPlayingInfo = [:]

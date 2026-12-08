@@ -30,6 +30,9 @@ struct DiscoverView: View {
     @State private var navigationPath: [DiscoverRoute] = []
     @State private var legacyRoute: DiscoverRoute?
     @State private var recommendationActionLoading: String?
+    @State private var qishuiScenes: [QishuiScene] = []
+    @State private var showQishuiLogin = false
+    @ObservedObject private var qishuiAPI = QishuiMusicAPI.shared
     @State private var showHomePlatformMenu = false
     @State private var showProfile = false
     @State private var showSectionSort = false
@@ -85,7 +88,7 @@ struct DiscoverView: View {
     @AppStorage("beans.remoteAnnouncement.updatedAt") private var remoteAnnouncementUpdatedAt = ""
     @AppStorage("beans.remoteAnnouncement.homeBannerDismissedKey") private var remoteAnnouncementBannerDismissedKey = ""
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
-    private var homeProviders: [SearchProvider] { platformPrefs.enabledSearchProviders.filter { $0 != .qishui } }
+    private var homeProviders: [SearchProvider] { platformPrefs.enabledSearchProviders }
     /// 首页数据源：网易云 / QQ音乐（与搜索页同一控件样式）
     private var source: SearchProvider {
         guard let saved = SearchProvider(rawValue: homeSourceRaw), homeProviders.contains(saved) else {
@@ -196,7 +199,7 @@ struct DiscoverView: View {
                             ForEach(homeOrder.filter { availableSections.contains($0) }, id: \.self) { key in
                                 switch key {
                                 case "每日推荐":
-                                    if source == .netease || !dailySongs.isEmpty {
+                                    if source == .netease || source == .qishui || !dailySongs.isEmpty {
                                         dailySection
                                             .sectionEntrance(delay: 0)
                                     }
@@ -1087,7 +1090,9 @@ struct DiscoverView: View {
 
     @ViewBuilder
     private var dailySection: some View {
-        if dailySongsListStyle {
+        if source == .qishui {
+            qishuiRecommendationCards
+        } else if dailySongsListStyle {
             dailySongCards
         } else if source == .netease {
             neteaseRecommendationCards
@@ -1095,6 +1100,8 @@ struct DiscoverView: View {
             qqRecommendationCards
         } else if source == .kugou {
             kugouRecommendationCards
+        } else if source == .qishui {
+            qishuiRecommendationCards
         } else {
             dailySongCards
         }
@@ -1120,6 +1127,17 @@ struct DiscoverView: View {
                     ) {
                         BeansHaptics.tap()
                         openRoute(DiscoverRoute.dailySongs(dailySongs))
+                    }
+                    neteaseRecommendationCard(
+                        title: "猜你喜欢",
+                        subtitle: "点开直接播放",
+                        icon: "heart.circle.fill",
+                        coverURL: nil,
+                        gradient: [Color(red: 0.10, green: 0.72, blue: 0.38), Color(red: 0.16, green: 0.86, blue: 0.55)],
+                        loadingKey: "qqGuess",
+                        emphasized: true
+                    ) {
+                        startQQGuessYouLike()
                     }
                     Color.clear.frame(width: 0, height: 1)
                 }
@@ -1380,6 +1398,117 @@ struct DiscoverView: View {
     }
 
     @MainActor
+
+    @ViewBuilder
+    private var qishuiRecommendationCards: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if !isNativeClean {
+                SectionHeader(title: "汽水漫游")
+            }
+            if !qishuiAPI.isLoggedIn {
+                neteaseRecommendationCard(
+                    title: "登录汽水音乐",
+                    subtitle: "扫码登录后开启漫游",
+                    icon: "qrcode.viewfinder",
+                    coverURL: nil,
+                    gradient: [Color(red: 0.98, green: 0.45, blue: 0.16), Color(red: 0.99, green: 0.72, blue: 0.25)],
+                    loadingKey: nil,
+                    emphasized: true
+                ) {
+                    BeansHaptics.tap()
+                    showQishuiLogin = true
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 14) {
+                        ForEach(qishuiScenes.isEmpty ? [QishuiScene.defaultRecommendation] : qishuiScenes) { scene in
+                            neteaseRecommendationCard(
+                                title: scene.title,
+                                subtitle: "点开直接播放",
+                                icon: "wave.3.right.circle.fill",
+                                coverURL: nil,
+                                gradient: [Color(red: 0.98, green: 0.45, blue: 0.16), Color(red: 0.85, green: 0.25, blue: 0.55)],
+                                loadingKey: "qishui-\(scene.mode)",
+                                emphasized: true
+                            ) {
+                                startQishuiScene(scene)
+                            }
+                        }
+                        Color.clear.frame(width: 0, height: 1)
+                    }
+                    .padding(.vertical, 3)
+                    .frame(height: isNativeClean ? 178 : 166)
+                }
+                .beansCompatScrollClipDisabled()
+                .padding(.trailing, isNativeClean ? -24 : 0)
+            }
+        }
+        .sheet(isPresented: $showQishuiLogin) {
+            QishuiLoginSheet()
+                .environmentObject(theme)
+        }
+        .task(id: qishuiAPI.isLoggedIn) {
+            if qishuiAPI.isLoggedIn, qishuiScenes.isEmpty {
+                qishuiScenes = (try? await qishuiAPI.listeningScenes()) ?? []
+            }
+        }
+    }
+
+    private func startQQGuessYouLike() {
+        guard QQMusicAuth.shared.isLoggedIn else {
+            ToastCenter.shared.show("请先登录 QQ 音乐")
+            return
+        }
+        guard recommendationActionLoading == nil else { return }
+        recommendationActionLoading = "qqGuess"
+        Task { @MainActor in
+            defer { recommendationActionLoading = nil }
+            do {
+                let songs = try await QQMusicAPI.shared.recommendSongs(limit: 30)
+                if songs.isEmpty {
+                    ToastCenter.shared.show("猜你喜欢暂时没有推荐")
+                } else {
+                    player.play(songs: songs, startAt: 0)
+                    ToastCenter.shared.show("已开启猜你喜欢")
+                }
+            } catch {
+                BeansLogger.shared.log("QQ 猜你喜欢加载失败：\(error.localizedDescription)", level: .error)
+                ToastCenter.shared.show("猜你喜欢加载失败")
+            }
+        }
+    }
+
+    private func startQishuiScene(_ scene: QishuiScene) {
+        guard qishuiAPI.isLoggedIn else {
+            showQishuiLogin = true
+            return
+        }
+        guard recommendationActionLoading == nil else { return }
+        recommendationActionLoading = "qishui-\(scene.mode)"
+        Task { @MainActor in
+            defer { recommendationActionLoading = nil }
+            do {
+                var scenes = qishuiScenes
+                if scenes.isEmpty {
+                    scenes = (try? await qishuiAPI.listeningScenes()) ?? []
+                    qishuiScenes = scenes
+                }
+                let resolved = scenes.first { $0.title == scene.title } ?? scene
+                let songs = try await qishuiAPI.feedSongs(scene: resolved)
+                if songs.isEmpty {
+                    ToastCenter.shared.show("汽水漫游暂时没有推荐")
+                } else {
+                    player.play(songs: songs, startAt: 0)
+                    player.setRate(resolved.rate ?? 1.0)
+                    ToastCenter.shared.show("已开启\(resolved.title)")
+                }
+            } catch {
+                BeansLogger.shared.log("汽水漫游加载失败：\(error.localizedDescription)", level: .error)
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
     private func startPersonalFM() {
         guard auth.isLoggedIn else {
             ToastCenter.shared.show("请先登录网易云音乐")
