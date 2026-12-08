@@ -97,6 +97,7 @@ final class PlayerManager: NSObject, ObservableObject {
     private var lastPublishedProgress: Double = -1
     private var lastPersistedProgress: Double = -1
     private var lastNowPlayingArtworkKey: String?
+    private var currentArtworkImage: UIImage?
     /// 锁屏歌词：当前歌曲的歌词行与正在唱的一行（显示在锁屏标题行）。
     private var lockLyricLines: [LyricLine] = []
     private var lockLyricSongKey: String?
@@ -1677,21 +1678,28 @@ final class PlayerManager: NSObject, ObservableObject {
         ]
         if let artworkURL = song.coverURL {
             let artworkKey = song.identityKey + "|" + artworkURL.absoluteString
-            if let cached = Self.nowPlayingArtworkCache.object(forKey: artworkURL as NSURL) {
-                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
-            } else if lastNowPlayingArtworkKey != artworkKey {
+            if lastNowPlayingArtworkKey != artworkKey {
                 lastNowPlayingArtworkKey = artworkKey
-                Task {
-                    if let data = try? Data(contentsOf: artworkURL), let image = UIImage(data: data) {
+                currentArtworkImage = Self.nowPlayingArtworkCache.object(forKey: artworkURL as NSURL)
+                if currentArtworkImage == nil {
+                    Task { [weak self] in
+                        guard let (data, _) = try? await URLSession.shared.data(from: artworkURL),
+                              let image = UIImage(data: data) else { return }
                         Self.nowPlayingArtworkCache.setObject(image, forKey: artworkURL as NSURL)
-                        var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                        updated[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                        MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+                        await MainActor.run {
+                            guard let self, self.lastNowPlayingArtworkKey == artworkKey else { return }
+                            self.currentArtworkImage = image
+                            self.updateNowPlaying()
+                        }
                     }
                 }
             }
+            if let image = currentArtworkImage {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
         } else {
             lastNowPlayingArtworkKey = nil
+            currentArtworkImage = nil
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
