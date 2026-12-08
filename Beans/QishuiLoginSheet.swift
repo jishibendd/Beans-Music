@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 /// 汽水音乐扫码登录：用汽水音乐 App 扫码确认，session 保存在本机。
 struct QishuiLoginSheet: View {
@@ -90,8 +91,36 @@ struct QishuiLoginSheet: View {
 
             Spacer(minLength: 0)
         }
+        .overlay {
+            if let verification = api.verificationWebView {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("安全验证")
+                            .font(BeansFont.appFont(16, .bold))
+                            .foregroundStyle(Color.beansLabel)
+                        Spacer()
+                        Button {
+                            BeansHaptics.tap()
+                            api.cancelVerification()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(Color.beansComment)
+                        }
+                        .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    QishuiVerificationWebView(webView: verification)
+                }
+                .background(Color.beansBackground)
+            }
+        }
         .onAppear { if !api.isLoggedIn { startLogin() } }
-        .onDisappear { pollTask?.cancel() }
+        .onDisappear {
+            pollTask?.cancel()
+            api.cancelLogin()
+        }
     }
 
     private func startLogin() {
@@ -132,4 +161,12 @@ struct QishuiLoginSheet: View {
             }
         }
     }
+}
+
+/// Hosts the passport session's verification WebView (2046 flow).
+private struct QishuiVerificationWebView: UIViewRepresentable {
+    let webView: WKWebView
+
+    func makeUIView(context: Context) -> WKWebView { webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }

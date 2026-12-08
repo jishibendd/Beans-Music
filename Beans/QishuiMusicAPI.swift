@@ -1,13 +1,15 @@
 // Qishui （汽水音乐） native integration, ported from Coda's QishuiMusicAPI /
 // QishuiPlayback / QishuiListeningScenes (AGPL-3.0-or-later; protocol
 // reference SodaM f43a22b and libresoda 5edd2ff), adapted to Beans' Song
-// model. Simplifications vs Coda: no passport WebView signing for QR login
-// (a 2046 security-verification demand surfaces as a login error), no
-// quality-tier header verification, playback picks the best stream and
-// decrypts it whole-file when encrypted.
+// model. QR login uses Coda's passport WebView signing
+// (QishuiPassportSession): unsigned get_qrcode/check_qrconnect requests
+// produce a token the mobile scanner rejects with 扫码通道异常. Remaining
+// simplifications vs Coda: no quality-tier header verification, playback
+// picks the best stream and decrypts it whole-file when encrypted.
 import Combine
 import CryptoKit
 import Foundation
+import WebKit
 
 enum QishuiError: LocalizedError {
     case business(Int), invalidResponse, expiredLogin, previewOnly, encryptedAudio, unavailable, signerFailed
@@ -56,6 +58,9 @@ final class QishuiMusicAPI: ObservableObject {
     static let shared = QishuiMusicAPI()
 
     @Published private(set) var credentials: [String: String] = [:]
+    /// Non-nil while a 2046 security verification must be shown to the user.
+    @Published private(set) var verificationWebView: WKWebView?
+    private var passportSession: QishuiPassportSession?
     private let credentialKey = "beans.qishui.session.v1"
     private let session: URLSession
     private var qrCookies: [String: [String: String]] = [:]
@@ -85,8 +90,23 @@ final class QishuiMusicAPI: ObservableObject {
     }
 
     func logout() {
+        cancelLogin()
         credentials = [:]
         UserDefaults.standard.removeObject(forKey: credentialKey)
+    }
+
+    /// Ends any in-flight QR flow and its isolated passport WebView.
+    func cancelLogin() {
+        qrCookies = [:]
+        qrExpiry = [:]
+        verificationWebView = nil
+        passportSession?.close()
+        passportSession = nil
+    }
+
+    func cancelVerification() {
+        passportSession?.cancelVerification()
+        verificationWebView = nil
     }
 
     private func saveCredentials(_ value: [String: String]) {
@@ -100,6 +120,8 @@ final class QishuiMusicAPI: ObservableObject {
     enum QRStatus { case waiting, scanned, processing, expired, confirmed }
 
     func qrCode() async throws -> QRCode {
+        cancelLogin()
+        restorePassportIdentity()
         let query = ["aid": "386088", "passport_jssdk_version": "2.4.13", "passport_jssdk_type": "normal",
                      "is_from_ttaccountsdk": "1", "next": "https://api.qishui.com", "need_logo": "false",
                      "need_short_url": "false", "is_new_login": "1"]
@@ -121,15 +143,47 @@ final class QishuiMusicAPI: ObservableObject {
                      "is_from_ttaccountsdk": "1"]
         let form = ["token": token, "need_logo": "false", "need_short_url": "false", "is_frontier": "true",
                     "is_new_login": "1", "next": "https://api.qishui.com"]
-        let (body, received) = try await send(path: "/passport/web/check_qrconnect/", query: query, form: form,
+        var (body, received) = try await send(path: "/passport/web/check_qrconnect/", query: query, form: form,
                                               cookie: Self.cookieHeader(cookies), validatesBusiness: false)
+        if Int(Self.number((body["data"] as? [String: Any])?["error_code"] ?? body["error_code"])) == 2046 {
+            // Extra security verification, completed by the user in the same
+            // passport WebView/cookie jar as the QR flow (ported from Coda).
+            cookies.merge(Self.cookieDictionary(received)) { _, new in new }
+            qrCookies[token] = cookies
+            qrExpiry[token] = Date().addingTimeInterval(600)
+            var decision = body.merging(body["data"] as? [String: Any] ?? [:]) { _, data in data }
+            decision["data"] = nil
+            decision["verify_portrait_id"] = decision["verify_portrait_id"] ?? passportPortraitID
+            let general = ["device_id": passportDeviceID, "install_id": passportInstallID,
+                           "did": passportDeviceID, "iid": passportInstallID,
+                           "device_platform": "PC", "version_code": "3.5.2"]
+            if Self.string(decision["verify_from"]) == "verify_center" {
+                var payload = decision
+                payload["aid"] = "386088"
+                payload["is_login"] = nil
+                for (key, value) in general { payload[key] = value }
+                let expanded = try await send(path: "/passport/safe/pack_verify_ways_data/",
+                                              query: ["aid": "386088"],
+                                              form: try Self.verificationParameters(payload, protectingIdentity: false),
+                                              cookie: Self.cookieHeader(cookies))
+                decision.merge(expanded.0["data"] as? [String: Any] ?? expanded.0) { _, value in value }
+            }
+            let business = try Self.verificationParameters(decision["biz_params"])
+            guard let transport = passportSession else { throw QishuiPassportError.verificationUnavailable }
+            verificationWebView = transport.verificationView
+            defer { verificationWebView = nil }
+            try await transport.verify(decision, generalParameters: general)
+            var retryForm = form
+            retryForm.merge(business) { old, _ in old }
+            var retryQuery = query
+            retryQuery["isResend"] = "true"
+            (body, received) = try await send(path: "/passport/web/check_qrconnect/", query: retryQuery,
+                                              form: retryForm, cookie: Self.cookieHeader(cookies),
+                                              validatesBusiness: false)
+            guard qrCookies[token] != nil else { return .expired }
+        }
         let data = body["data"] as? [String: Any] ?? body
         let error = Int(Self.number(data["error_code"] ?? body["error_code"] ?? body["status_code"]))
-        if error == 2046 {
-            // Coda completes this in a passport WebView; not ported.
-            qrCookies[token] = nil
-            throw QishuiError.loginRejected(code: 2046, detail: "平台要求额外安全验证，请刷新二维码重试")
-        }
         let status = Self.string(data["status"] ?? data["qr_status"] ?? body["status"]).lowercased()
         if ["expired", "cancelled", "canceled", "timeout", "-1"].contains(status) || [2, 10001].contains(error) {
             qrCookies[token] = nil
@@ -152,6 +206,8 @@ final class QishuiMusicAPI: ObservableObject {
             let accountCookie = Self.cookieHeader(Self.accountCookies(cookies))
             let profile = try await profile(sessionID: sessionID, cookie: accountCookie)
             qrCookies[token] = nil
+            passportSession?.close()
+            passportSession = nil
             saveCredentials([
                 "sessionid": sessionID,
                 "userid": Self.string(profile["id"]),
@@ -171,6 +227,28 @@ final class QishuiMusicAPI: ObservableObject {
         let profile = body["my_info"] as? [String: Any] ?? body["user"] as? [String: Any] ?? body
         guard !Self.string(profile["id"]).isEmpty else { throw QishuiError.expiredLogin }
         return profile
+    }
+
+    static func verificationParameters(_ input: Any?, protectingIdentity: Bool = true) throws -> [String: String] {
+        guard let input else { return [:] }
+        let object: [String: Any]
+        if let values = input as? [String: Any] { object = values }
+        else if let text = input as? String {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
+            if let data = text.data(using: .utf8), let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { object = values }
+            else {
+                guard text.contains("="), !text.trimmingCharacters(in: .whitespaces).hasPrefix("{") else { throw QishuiPassportError.invalidResponse }
+                guard let items = URLComponents(string: "https://api.qishui.com/?" + text)?.queryItems, !items.isEmpty else { throw QishuiPassportError.invalidResponse }
+                object = items.reduce(into: [:]) { $0[$1.name] = $1.value ?? "" }
+            }
+        } else { throw QishuiPassportError.invalidResponse }
+        let protected: Set<String> = ["token", "aid", "cookie", "sessionid", "sessionid_ss", "next", "device_id", "did", "install_id", "iid", "mstoken", "account_sdk_source_info"]
+        return try object.reduce(into: [:]) { result, entry in
+            guard !protectingIdentity || !protected.contains(entry.key.lowercased()) else { return }
+            if JSONSerialization.isValidJSONObject(entry.value) {
+                result[entry.key] = String(decoding: try JSONSerialization.data(withJSONObject: entry.value), as: UTF8.self)
+            } else { result[entry.key] = Self.string(entry.value) }
+        }
     }
 
     private func restorePassportIdentity() {
@@ -702,7 +780,7 @@ final class QishuiMusicAPI: ObservableObject {
                       jsonPayload: [String: Any]? = nil,
                       cookie: String?, validatesBusiness: Bool = true,
                       userAgent: String? = nil) async throws -> ([String: Any], String) {
-        let passport = path.hasPrefix("/passport/")
+        let passport = QishuiPassportSession.supportsPath(path)
         var parameters = query
         if passport {
             parameters.merge([
@@ -750,6 +828,16 @@ final class QishuiMusicAPI: ObservableObject {
                 request.setValue(Insecure.MD5.hash(data: body).map { String(format: "%02X", $0) }.joined(),
                                  forHTTPHeaderField: "X-Ss-Stub")
             }
+        }
+        if passport {
+            // Signed through the official passport SDK in an isolated WebView
+            // (msToken + a_bogus + account_sdk_source_info). Plain unsigned
+            // requests yield a QR token the scanner rejects （扫码通道异常）.
+            let transport = passportSession ?? QishuiPassportSession()
+            passportSession = transport
+            let result = try await transport.send(request)
+            if validatesBusiness { try Self.validate(result.body) }
+            return (result.body, result.cookieHeader)
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw QishuiError.invalidResponse }
