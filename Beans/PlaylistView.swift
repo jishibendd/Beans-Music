@@ -186,7 +186,7 @@ struct PlaylistView: View {
                 GlassButton(title: "播放全部", systemName: "play.fill", prominent: true) {
                     player.play(songs: displayedTracks, startAt: 0)
                 }
-                GlassButton(title: "随机播放", systemName: "shuffle", forceLiquid: true) {
+                GlassButton(title: "随机播放", systemName: "shuffle", prominent: true) {
                     if !displayedTracks.isEmpty {
                         player.playMode = .shuffle
                         player.play(songs: displayedTracks.shuffled(), startAt: 0)

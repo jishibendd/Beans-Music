@@ -2380,7 +2380,7 @@ struct QQPlaylistSongsSheet: View {
                                     BeansHaptics.tap()
                                     player.play(songs: filteredTracks, startAt: 0)
                                 }
-                                GlassButton(title: "随机播放", systemName: "shuffle", expandsHorizontally: true) {
+                                GlassButton(title: "随机播放", systemName: "shuffle", prominent: true, expandsHorizontally: true) {
                                     guard !filteredTracks.isEmpty else { return }
                                     BeansHaptics.tap()
                                     player.playMode = .shuffle
@@ -2754,10 +2754,18 @@ private struct ChartDetailHeader: View {
                             Text("随机播放")
                         }
                         .font(BeansFont.appFont(13, .semibold))
-                        .foregroundStyle(Color.beansAmber)
+                        .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(Color.beansAmber.opacity(0.14), in: Capsule())
+                        .background(
+                            LinearGradient(
+                                colors: [Color.beansAmber, Color.beansAmber.opacity(0.78)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            in: Capsule()
+                        )
+                        .shadow(color: Color.beansAmber.opacity(0.26), radius: 6, y: 2)
                     }
                     .buttonStyle(GlassPressButtonStyle(scale: 0.97))
                 }
