@@ -182,6 +182,7 @@ struct DiscoverView: View {
                     ScrollViewReader { proxy in
                     VStack(alignment: .leading, spacing: isNativeClean ? 34 : 26) {
                         header
+                        shufflePlayButtons
                         if shouldShowRemoteAnnouncementBanner {
                             remoteAnnouncementBanner
                         }
@@ -429,6 +430,37 @@ struct DiscoverView: View {
     }
 
     /// 顶部问候区：大标题 + 刷新按钮
+    /// Big 随机播放 / 全部播放 buttons over all favorite songs.
+    private var shufflePlayButtons: some View {
+        HStack(spacing: 12) {
+            Button { playFavorites(shuffled: true) } label: {
+                Label("随机播放", systemImage: "shuffle")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.borderedProminent)
+            Button { playFavorites(shuffled: false) } label: {
+                Label("全部播放", systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private func playFavorites(shuffled: Bool) {
+        let store = FavoritesStore.shared
+        var seen = Set<String>()
+        let songs = (store.neteaseFavoriteSongs + store.qqFavoriteSongs
+                     + store.kugouFavoriteSongs + store.kugouOfficialFavoriteSongs)
+            .filter { seen.insert($0.identityKey).inserted }
+        guard !songs.isEmpty else { return }
+        player.playMode = shuffled ? .shuffle : .sequential
+        player.play(songs: shuffled ? songs.shuffled() : songs, startAt: 0)
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
