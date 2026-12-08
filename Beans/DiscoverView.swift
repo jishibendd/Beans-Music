@@ -182,7 +182,6 @@ struct DiscoverView: View {
                     ScrollViewReader { proxy in
                     VStack(alignment: .leading, spacing: isNativeClean ? 34 : 26) {
                         header
-                        shufflePlayButtons
                         if shouldShowRemoteAnnouncementBanner {
                             remoteAnnouncementBanner
                         }
@@ -430,37 +429,6 @@ struct DiscoverView: View {
     }
 
     /// 顶部问候区：大标题 + 刷新按钮
-    /// Big 随机播放 / 全部播放 buttons over all favorite songs.
-    private var shufflePlayButtons: some View {
-        HStack(spacing: 12) {
-            Button { playFavorites(shuffled: true) } label: {
-                Label("随机播放", systemImage: "shuffle")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-            }
-            .buttonStyle(.borderedProminent)
-            Button { playFavorites(shuffled: false) } label: {
-                Label("全部播放", systemImage: "play.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
-    private func playFavorites(shuffled: Bool) {
-        let store = FavoritesStore.shared
-        var seen = Set<String>()
-        let songs = (store.neteaseFavoriteSongs + store.qqFavoriteSongs
-                     + store.kugouFavoriteSongs + store.kugouOfficialFavoriteSongs)
-            .filter { seen.insert($0.identityKey).inserted }
-        guard !songs.isEmpty else { return }
-        player.playMode = shuffled ? .shuffle : .sequential
-        player.play(songs: shuffled ? songs.shuffled() : songs, startAt: 0)
-    }
-
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
@@ -2381,6 +2349,11 @@ struct QQTopListDetailView: View {
                 BeansHaptics.tap()
                 player.play(songs: filteredTracks, startAt: 0)
             },
+            onShuffle: {
+                BeansHaptics.tap()
+                player.playMode = .shuffle
+                player.play(songs: filteredTracks.shuffled(), startAt: 0)
+            },
             onDownload: {
                 BeansHaptics.tap()
                 showBatchDownload = true
@@ -2470,6 +2443,12 @@ struct QQPlaylistSongsSheet: View {
                                     guard !filteredTracks.isEmpty else { return }
                                     BeansHaptics.tap()
                                     player.play(songs: filteredTracks, startAt: 0)
+                                }
+                                GlassButton(title: "随机播放", systemName: "shuffle", expandsHorizontally: true) {
+                                    guard !filteredTracks.isEmpty else { return }
+                                    BeansHaptics.tap()
+                                    player.playMode = .shuffle
+                                    player.play(songs: filteredTracks.shuffled(), startAt: 0)
                                 }
                             }
                             .listRowBackground(Color.clear)
@@ -2617,6 +2596,12 @@ struct DailySongsSheet: View {
                 guard !filteredSongs.isEmpty else { return }
                 BeansHaptics.tap()
                 player.play(songs: filteredSongs, startAt: 0)
+            },
+            onShuffle: {
+                guard !filteredSongs.isEmpty else { return }
+                BeansHaptics.tap()
+                player.playMode = .shuffle
+                player.play(songs: filteredSongs.shuffled(), startAt: 0)
             },
             onDownload: {
                 BeansHaptics.tap()
@@ -2768,6 +2753,7 @@ private struct ChartDetailHeader: View {
     var creatorAvatarURL: URL? = nil
     var downloadAccessibilityLabel = "批量下载排行榜"
     let onPlay: () -> Void
+    var onShuffle: (() -> Void)? = nil
     let onDownload: () -> Void
 
     var body: some View {
@@ -2803,6 +2789,7 @@ private struct ChartDetailHeader: View {
             }
 
             if filteredCount > 0 {
+              HStack(spacing: 10) {
                 Button(action: onPlay) {
                     HStack(spacing: 6) {
                         Image(systemName: "play.fill")
@@ -2823,6 +2810,22 @@ private struct ChartDetailHeader: View {
                     .shadow(color: Color.beansAmber.opacity(0.26), radius: 6, y: 2)
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+
+                if let onShuffle {
+                    Button(action: onShuffle) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "shuffle")
+                            Text("随机播放")
+                        }
+                        .font(BeansFont.appFont(13, .semibold))
+                        .foregroundStyle(Color.beansAmber)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Color.beansAmber.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+                }
+              }
 
                 if downloadEnabled, filteredCount > 1 {
                     HStack {
@@ -2975,6 +2978,11 @@ struct TopListDetailView: View {
                 BeansHaptics.tap()
                 player.play(songs: filteredTracks, startAt: 0)
             },
+            onShuffle: {
+                BeansHaptics.tap()
+                player.playMode = .shuffle
+                player.play(songs: filteredTracks.shuffled(), startAt: 0)
+            },
             onDownload: {
                 BeansHaptics.tap()
                 showBatchDownload = true
@@ -3114,6 +3122,11 @@ struct KugouTopListDetailView: View {
             onPlay: {
                 BeansHaptics.tap()
                 player.play(songs: filteredTracks, startAt: 0)
+            },
+            onShuffle: {
+                BeansHaptics.tap()
+                player.playMode = .shuffle
+                player.play(songs: filteredTracks.shuffled(), startAt: 0)
             },
             onDownload: {
                 BeansHaptics.tap()
