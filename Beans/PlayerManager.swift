@@ -1534,6 +1534,21 @@ final class PlayerManager: NSObject, ObservableObject {
         self.player = player
         configureEqualizer(for: item)
         playbackConfirmed = false
+        // Master / premium streams are large FLAC (or a decrypted local
+        // Qishui file whose first frames AVPlayer still has to parse):
+        // on a slow node they legitimately need well over 8-10s before
+        // the first frame. The original had no 10s load watchdog and
+        // only the 8s stall timer; killing a slow-but-valid Master load
+        // at 10s and downgrading is exactly what made Master "fail"
+        // here while the original played it. Give premium gears a
+        // 30s grace; ordinary tiers keep the snappy 8/10s recovery.
+        let isPremiumGear = qqOfficialBR == "F000"
+            || loadedSong.source == .qishui
+            || (isThirdParty
+                ? [.master, .atmosPlus, .atmos, .hires, .flac24bit].contains(thirdPartyQuality ?? .kb320)
+                : [.master, .hires, .lossless].contains(NetworkAudioQuality.officialPreferred))
+        let loadGraceSeconds: Double = isPremiumGear ? 30 : 10
+        let stallGraceSeconds: Double = isPremiumGear ? 30 : 8
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard let self else { return }
             self.performOnMain { [weak self] in
@@ -1611,7 +1626,7 @@ final class PlayerManager: NSObject, ObservableObject {
                         )
                     }
                     self.playbackStallWorkItem = stall
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: stall)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + stallGraceSeconds, execute: stall)
                     return
                 }
                 self.playbackStallWorkItem?.cancel()
@@ -1628,6 +1643,8 @@ final class PlayerManager: NSObject, ObservableObject {
                           item.status == .readyToPlay,
                           !self.playbackConfirmed else { return }
                     self.playbackConfirmed = true
+                    self.playbackLoadWatchdogWorkItem?.cancel()
+                    self.playbackLoadWatchdogWorkItem = nil
                     self.showPendingThirdPartyVIPNoticeIfNeeded()
                 }
                 self.playbackConfirmationWorkItem = confirmation
@@ -1651,9 +1668,11 @@ final class PlayerManager: NSObject, ObservableObject {
         isBuffering = false
         loadFailed = false
         startAudioSessionWatchdogIfNeeded()
-        // 看门狗：有些高音质地址 AVPlayer 既不失败也不进入 waiting，
-        // 就停在 0:00 无声。10 秒还没真正播起来就走同一条降级/换源链，
-        // 绝不静默卡住。用户中途暂停（isPlaying=false）则不触发。
+        // 看门狗：有些地址 AVPlayer 既不失败也不进入 waiting，
+        // 就停在 0:00 无声。宽限期（普通档 10 秒、Master 等高档
+        // 30 秒）内还没真正播起来、且没有任何已缓冲数据时，才走
+        // 降级/换源链；已经在缓冲的 Master 不误杀。用户中途暂停
+        // （isPlaying=false）则不触发。
         playbackLoadWatchdogWorkItem?.cancel()
         let watchdog = DispatchWorkItem { [weak self, weak player, weak item] in
             guard let self,
@@ -1664,7 +1683,8 @@ final class PlayerManager: NSObject, ObservableObject {
                   self.currentSong?.identityKey == loadedSong.identityKey,
                   self.isPlaying,
                   !self.playbackConfirmed,
-                  self.progress <= resumeAt + 0.5 else { return }
+                  self.progress <= resumeAt + 0.5,
+                  item.loadedTimeRanges.isEmpty else { return }
             if self.retryBilibiliIfNeeded(failedURL: url) { return }
             if isThirdParty && self.retryThirdPartyIfNeeded(excludingHost: url.host) { return }
             if !isThirdParty && self.retryQQOfficialIfNeeded() { return }
@@ -1678,7 +1698,7 @@ final class PlayerManager: NSObject, ObservableObject {
             )
         }
         playbackLoadWatchdogWorkItem = watchdog
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: watchdog)
+        DispatchQueue.main.asyncAfter(deadline: .now() + loadGraceSeconds, execute: watchdog)
         // 修复：播放次数原先在 loadCurrent 里预计数，URL 加载失败/手动重试也会 +1，
         // 导致统计异常；改为真正开始播放时计数，且同一首歌同一会话只计一次。
         if let song = currentSong, lastCountedSongID != song.identityKey {

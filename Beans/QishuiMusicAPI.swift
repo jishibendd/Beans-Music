@@ -429,19 +429,17 @@ final class QishuiMusicAPI: ObservableObject {
     /// Resolve a playable URL (remote, or a decrypted local file).
     func playbackURL(trackID: String) async throws -> URL {
         let streams = try await playbackStreams(trackID: trackID)
-        // Default cap at 极高 (rank 3, YinDuo's default): premium gears
-        // are encrypted whole-file downloads that can decrypt into an
-        // unplayable file or stall past the player's watchdog, which
-        // made every roaming song auto-skip. Within the cap prefer
-        // unencrypted streams; premium gears remain a last resort.
-        // Every failure falls through to the next stream.
-        let capped = streams.filter { $0.rank <= 3 }.sorted {
-            ($0.playAuth.isEmpty ? 1 : 0, $0.rank, $0.bitrate, $0.size)
-                > ($1.playAuth.isEmpty ? 1 : 0, $1.rank, $1.bitrate, $1.size)
-        }
-        let premium = streams.filter { $0.rank > 3 }
+        // Master-first, like the original: 全景声 > 超清母带 > 录音室 >
+        // 高清臻音 > 无损 > 极高… No 极高 cap. Encrypted premium gears
+        // are validated after decrypt (isPlayable in decrypt()); only a
+        // stream that truly fails validation falls through to the next
+        // gear. Dedupe identical URL+auth pairs (signed + web responses
+        // often repeat the same stream) so a failure is not retried
+        // verbatim several times before reaching a playable gear.
+        var seen = Set<String>()
+        let sorted = streams
             .sorted { ($0.rank, $0.bitrate, $0.size) > ($1.rank, $1.bitrate, $1.size) }
-        let sorted = capped + premium
+            .filter { seen.insert($0.url + "|" + $0.playAuth).inserted }
         var lastError: Error = QishuiError.unavailable
         for stream in sorted {
             do {
@@ -552,7 +550,7 @@ final class QishuiMusicAPI: ObservableObject {
         guard let url = Self.mediaURL(stream.url) else { throw QishuiError.unavailable }
         let key = try QishuiAudio.key(from: stream.playAuth)
         let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
-        let identity = [userID, trackID, path.isEmpty ? stream.url : path, String(stream.size), key.base64EncodedString()]
+        let identity = [userID, trackID, path.isEmpty ? stream.url : path, stream.quality, stream.format, String(stream.size), key.base64EncodedString()]
         let identifier = SHA256.hash(data: try JSONEncoder().encode(identity))
             .map { String(format: "%02x", $0) }.joined()
         let destination = QishuiAudio.directory.appendingPathComponent(identifier).appendingPathExtension("m4a")

@@ -45,11 +45,11 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 当前官方播放音质（默认极高；Hi-Res/Master 多数账号无会员拿不到，
-    /// 服务端不可用时按 fallbackChain 逐档降级）。
+    /// 当前官方播放音质（默认 Hi-Res，与原版一致；用户选 Master
+    /// 就按 Master 解析，服务端确实拿不到时才按 fallbackChain 向下试）。
     static var current: BeansAudioQuality {
-        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.exhigh.rawValue
-        return BeansAudioQuality(rawValue: raw) ?? .exhigh
+        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.hires.rawValue
+        return BeansAudioQuality(rawValue: raw) ?? .hires
     }
 }
 

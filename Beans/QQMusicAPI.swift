@@ -1018,14 +1018,16 @@ final class QQMusicAPI {
                 }
             }
         }
-        // 探测结果不确定（超时/不支持 Range）时交给 AVPlayer 继续验证；
-        // 但所有候选都被明确拒绝（403/404/返回网页）说明这是非会员的假地址，
-        // 必须返回 nil 让上层立刻降档/走第三方，不能把假地址塞给播放器
-        // 一档一档慢慢失败（QQ 全部播不了的主因）。
-        if sawIndeterminateProbe, let unverifiedCandidate {
-            return unverifiedCandidate
-        }
-        return nil
+        // Restore original behavior: a Range probe being refused does NOT
+        // prove the address is fake. QQ CDN nodes commonly 403 the probe
+        // (no AVFoundation headers / Range unsupported) while AVPlayer,
+        // carrying Referer+Cookie, plays the same F000/Master address
+        // fine — that is how the original played Master. Rejecting here
+        // downgraded every QQ song before AVPlayer ever saw it. Hand the
+        // best candidate to AVPlayer; only a real item failure / stall
+        // (PlayerManager) moves to the next BR.
+        _ = sawIndeterminateProbe
+        return unverifiedCandidate
     }
 
     private enum AudioProbeResult {
