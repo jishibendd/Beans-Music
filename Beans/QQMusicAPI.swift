@@ -843,11 +843,10 @@ final class QQMusicAPI {
         let loginKey = qqAuth.isLoggedIn ? qqAuth.loginKey : ""
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
-        let preferredBR = Self.qqBR(for: quality)
-        let fallbackBRs = [preferredBR, "F000", "M800", "M500", "C400"]
-        var seenBRs = Set<String>()
-        // 独家 VIP 曲库并不保证所有档位都存在；避免同一 BR 因不同显示音质重复请求。
-        for br in fallbackBRs where seenBRs.insert(br).inserted {
+        // 只向下试：极高(M800)拿不到时再试无损(F000)只会拿到非会员的假地址，
+        // 拖慢解析还挡住第三方兜底。
+        let fallbackBRs = Self.qqBRChain(for: quality)
+        for br in fallbackBRs {
             if let url = try await vkeyURL(songmid: songmid, mediaMid: resolvedMediaMid, br: br, uin: uin, loginKey: loginKey, guid: guid, qqAuth: qqAuth) {
                 return url
             }
@@ -866,11 +865,9 @@ final class QQMusicAPI {
         let loginKey = qqAuth.isLoggedIn ? qqAuth.loginKey : ""
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
-        let preferredBR = Self.qqBR(for: quality)
-        let fallbackBRs = [preferredBR, "F000", "M800", "M500", "C400"]
-        var seenBRs = Set<String>()
+        let fallbackBRs = Self.qqBRChain(for: quality)
         var attemptedBRs: [String] = []
-        for br in fallbackBRs where seenBRs.insert(br).inserted {
+        for br in fallbackBRs {
             attemptedBRs.append(br)
             if let url = try await vkeyURL(
                 songmid: songmid,
@@ -994,6 +991,7 @@ final class QQMusicAPI {
         let sips = reqData["sip"] as? [String] ?? []
         let cdnBases = Self.qqCDNBases(from: sips)
         var unverifiedCandidate: String?
+        var sawIndeterminateProbe = false
         for info in playableInfos {
             guard let purl = info["purl"] as? String, !purl.isEmpty else { continue }
             let candidateURLs: [String]
@@ -1015,13 +1013,16 @@ final class QQMusicAPI {
                 case .forbidden:
                     continue
                 case .indeterminate:
+                    sawIndeterminateProbe = true
                     unverifiedCandidate = unverifiedCandidate ?? candidate
                 }
             }
         }
-        // 某些 QQ CDN 不支持 Range 探测，但 AVPlayer 携带 Referer/Cookie 仍可播放。
-        // 不要把“探测被拒绝”误判成会员没有播放权限，交给播放器继续验证。
-        if let unverifiedCandidate {
+        // 探测结果不确定（超时/不支持 Range）时交给 AVPlayer 继续验证；
+        // 但所有候选都被明确拒绝（403/404/返回网页）说明这是非会员的假地址，
+        // 必须返回 nil 让上层立刻降档/走第三方，不能把假地址塞给播放器
+        // 一档一档慢慢失败（QQ 全部播不了的主因）。
+        if sawIndeterminateProbe, let unverifiedCandidate {
             return unverifiedCandidate
         }
         return nil
@@ -1077,6 +1078,15 @@ final class QQMusicAPI {
         case .standard: return "M500"
         case .higher, .exhigh: return "M800"
         case .lossless, .hires, .master: return "F000"
+        }
+    }
+
+    /// 从所选档位向下试的 BR 链，绝不向上跳到更高档位。
+    private static func qqBRChain(for quality: BeansAudioQuality) -> [String] {
+        switch quality {
+        case .standard: return ["M500", "C400"]
+        case .higher, .exhigh: return ["M800", "M500", "C400"]
+        case .lossless, .hires, .master: return ["F000", "M800", "M500", "C400"]
         }
     }
 

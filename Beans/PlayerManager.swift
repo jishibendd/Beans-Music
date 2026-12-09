@@ -1357,8 +1357,16 @@ final class PlayerManager: NSObject, ObservableObject {
         }
 
         let officialBRs = ["F000", "M800", "M500", "C400"]
-        let attempted = attemptedQQOfficialBRsBySong[song.identityKey] ?? []
-        guard let nextBR = officialBRs.first(where: { !attempted.contains($0) }) else {
+        var attempted = attemptedQQOfficialBRsBySong[song.identityKey] ?? []
+        if let activeQQOfficialBR { attempted.insert(activeQQOfficialBR) }
+        // 只向下重试：M800 失败后先试 F000（更高）只会再失败一次，
+        // 非会员账号每首歌都要多等一轮，最终表现为 QQ 全部播不了。
+        let lowestAttemptedIndex = officialBRs.indices
+            .filter { attempted.contains(officialBRs[$0]) }
+            .max() ?? -1
+        guard let nextBR = officialBRs.enumerated().first(where: {
+            $0.offset > lowestAttemptedIndex && !attempted.contains($0.element)
+        })?.element else {
             return false
         }
         attemptedQQOfficialBRsBySong[song.identityKey, default: []].insert(nextBR)
