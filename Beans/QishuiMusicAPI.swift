@@ -6,6 +6,7 @@
 // produce a token the mobile scanner rejects with 扫码通道异常. Remaining
 // simplifications vs Coda: no quality-tier header verification, playback
 // picks the best stream and decrypts it whole-file when encrypted.
+import AVFoundation
 import Combine
 import CryptoKit
 import Foundation
@@ -76,6 +77,7 @@ final class QishuiMusicAPI: ObservableObject {
     private init() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 60
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
         session = URLSession(configuration: configuration)
@@ -427,10 +429,19 @@ final class QishuiMusicAPI: ObservableObject {
     /// Resolve a playable URL (remote, or a decrypted local file).
     func playbackURL(trackID: String) async throws -> URL {
         let streams = try await playbackStreams(trackID: trackID)
-        // Pick the highest gear regardless of encryption; encrypted
-        // streams are decrypted whole-file as before. On failure the
-        // loop falls through to the next-best stream.
-        let sorted = streams.sorted { ($0.rank, $0.bitrate, $0.size) > ($1.rank, $1.bitrate, $1.size) }
+        // Default cap at 极高 (rank 3, YinDuo's default): premium gears
+        // are encrypted whole-file downloads that can decrypt into an
+        // unplayable file or stall past the player's watchdog, which
+        // made every roaming song auto-skip. Within the cap prefer
+        // unencrypted streams; premium gears remain a last resort.
+        // Every failure falls through to the next stream.
+        let capped = streams.filter { $0.rank <= 3 }.sorted {
+            ($0.playAuth.isEmpty ? 1 : 0, $0.rank, $0.bitrate, $0.size)
+                > ($1.playAuth.isEmpty ? 1 : 0, $1.rank, $1.bitrate, $1.size)
+        }
+        let premium = streams.filter { $0.rank > 3 }
+            .sorted { ($0.rank, $0.bitrate, $0.size) > ($1.rank, $1.bitrate, $1.size) }
+        let sorted = capped + premium
         var lastError: Error = QishuiError.unavailable
         for stream in sorted {
             do {
@@ -545,7 +556,10 @@ final class QishuiMusicAPI: ObservableObject {
         let identifier = SHA256.hash(data: try JSONEncoder().encode(identity))
             .map { String(format: "%02x", $0) }.joined()
         let destination = QishuiAudio.directory.appendingPathComponent(identifier).appendingPathExtension("m4a")
-        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            if await Self.isPlayable(destination) { return destination }
+            try? FileManager.default.removeItem(at: destination)
+        }
         var request = URLRequest(url: url)
         request.setValue(Self.browserAgent, forHTTPHeaderField: "User-Agent")
         let (download, response) = try await session.download(for: request)
@@ -556,7 +570,23 @@ final class QishuiMusicAPI: ObservableObject {
         try await Task.detached(priority: .utility) {
             try QishuiAudio.decryptFile(download, to: destination, key: key)
         }.value
+        // Decrypting without error does not prove AVPlayer can play the
+        // result (premium gears especially). Verify, else drop the file
+        // and let playbackURL fall through to the next stream.
+        guard await Self.isPlayable(destination) else {
+            try? FileManager.default.removeItem(at: destination)
+            throw QishuiError.encryptedAudio
+        }
         return destination
+    }
+
+    private static func isPlayable(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.load(.tracks),
+              tracks.contains(where: { $0.mediaType == .audio }),
+              let duration = try? await asset.load(.duration),
+              duration.seconds > 1 else { return false }
+        return true
     }
 
 

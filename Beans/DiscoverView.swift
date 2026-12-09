@@ -1354,28 +1354,30 @@ struct DiscoverView: View {
                     showQishuiLogin = true
                 }
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 14) {
-                        ForEach(qishuiScenes.isEmpty ? [QishuiScene.defaultRecommendation] : qishuiScenes) { scene in
-                            neteaseRecommendationCard(
-                                title: scene.title,
-                                subtitle: "点开直接播放",
-                                icon: "wave.3.right.circle.fill",
-                                coverURL: nil,
-                                gradient: [Color(red: 0.98, green: 0.45, blue: 0.16), Color(red: 0.85, green: 0.25, blue: 0.55)],
-                                loadingKey: "qishui-\(scene.mode)",
-                                emphasized: true
-                            ) {
-                                startQishuiScene(scene)
-                            }
+                // 汽水板块纵向排：两列网格往下排，不再横滑（2026-12-09 用户要求）
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 14),
+                        GridItem(.flexible(), spacing: 14)
+                    ],
+                    alignment: .leading,
+                    spacing: 14
+                ) {
+                    ForEach(qishuiScenes.isEmpty ? [QishuiScene.defaultRecommendation] : qishuiScenes) { scene in
+                        neteaseRecommendationCard(
+                            title: scene.title,
+                            subtitle: "点开直接播放",
+                            icon: "wave.3.right.circle.fill",
+                            coverURL: nil,
+                            gradient: [Color(red: 0.98, green: 0.45, blue: 0.16), Color(red: 0.85, green: 0.25, blue: 0.55)],
+                            loadingKey: "qishui-\(scene.mode)",
+                            emphasized: true
+                        ) {
+                            startQishuiScene(scene)
                         }
-                        Color.clear.frame(width: 0, height: 1)
                     }
-                    .padding(.vertical, 3)
-                    .frame(height: isNativeClean ? 178 : 166)
                 }
-                .beansCompatScrollClipDisabled()
-                .padding(.trailing, isNativeClean ? -24 : 0)
+                .padding(.vertical, 3)
             }
         }
         .sheet(isPresented: $showQishuiLogin) {
