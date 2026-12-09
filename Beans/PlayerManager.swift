@@ -998,6 +998,11 @@ final class PlayerManager: NSObject, ObservableObject {
                         quality: thirdPartyQuality,
                         strict: strictUnlock
                     )
+                    if resolvedThirdParty == nil, song.source == .qishui {
+                        // 汽水第三方音源拿不到时回退汽水官方流（仍是
+                        // Master 优先），不要直接判定无法播放。
+                        urlString = (try? await QishuiAPI.shared.playbackURL(for: song))?.absoluteString
+                    }
                 } else if song.source == .kugou {
                     urlString = try? await KugouMusicAPI.shared.songURL(song: song, quality: quality)
                     if urlString == nil {
@@ -1034,7 +1039,11 @@ final class PlayerManager: NSObject, ObservableObject {
                         strict: strictUnlock
                     )
                 } else if song.source == .qishui {
-                    urlString = (try? await QishuiAPI.shared.playbackURL(for: song))?.absoluteString
+                    do {
+                        urlString = (try await QishuiAPI.shared.playbackURL(for: song))?.absoluteString
+                    } catch {
+                        BeansLogger.shared.log("汽水官方取流失败：\(song.name)｜\(error.localizedDescription)", level: .warn)
+                    }
                     if urlString == nil, enableUnblock {
                         resolvedThirdParty = await resolveThirdParty(
                             song: song,
@@ -1835,6 +1844,7 @@ final class PlayerManager: NSObject, ObservableObject {
         isPlaying = false
         stopListeningSegment()
         stopAudioSessionWatchdog()
+        BeansLogger.shared.log("播放失败收尾：\(failedSong.name)｜平台=\(failedSong.source.rawValue)｜原因=\(reason)｜来源模式=\(PlaybackSourcePreference.current.rawValue)", level: .warn)
         finalizedFailureSongKey = failedSong.identityKey
         let shouldAutoSkip = defaults.object(forKey: autoSkipOnFailureKey) as? Bool ?? true
         let failureMessage: String
@@ -2133,7 +2143,21 @@ final class PlayerManager: NSObject, ObservableObject {
                 excludedHosts: excludedHosts
             )
         case .qishui:
-            return nil
+            // 汽水也要走已启用的第三方音源（脚本声明了 qs 平台）：
+            // 以前这里直接返回 nil，播放来源选「第三方」时汽水歌
+            // 根本没被解析过，必然播放失败；自动模式下官方失败
+            // 也没有第三方兜底。传汽水真实 track id 给音源。
+            guard let qishuiID = song.qishuiID, !qishuiID.isEmpty else { return nil }
+            return await UnblockService.resolve(
+                name: song.name,
+                artists: song.artists,
+                neteaseID: song.id,
+                songSource: .qishui,
+                qishuiID: qishuiID,
+                quality: quality,
+                strict: strict,
+                excludedHosts: excludedHosts
+            )
         case .bilibili, .webdav:
             return nil
         }

@@ -710,23 +710,39 @@ final class QishuiMusicAPI: ObservableObject {
     // MARK: - Lyrics
 
     /// Raw LRC text (word-timed KRC lines are flattened to line timing).
+    /// The PC track endpoint often returns an empty lyric content; the
+    /// public seo_track endpoint on the app host carries the actual
+    /// lyrics (same fallback Coda uses), so try both.
     func lyric(trackID: String) async -> String? {
-        let bodies: [[String: Any]] = [
-            (try? await send(path: "/luna/pc/track_v2", query: [
-                "track_id": trackID, "media_type": "track", "aid": "386088",
-                "device_platform": "web", "channel": "pc_web",
-            ], cookie: nil, userAgent: Self.browserAgent).0) ?? [:],
-        ]
-        for body in bodies {
-            let seo = body["seo_track"] as? [String: Any]
-            let track = [body["track"], body["track_info"], seo?["track"]]
-                .compactMap { $0 as? [String: Any] }.first { !$0.isEmpty } ?? [:]
-            let payloads = [body["lyric"], seo?["lyric"], track["lyric"]]
-                .compactMap { $0 as? [String: Any] }
-            for payload in payloads {
-                if let content = payload["content"] as? String, !content.isEmpty {
-                    return Self.flattenKRC(content)
-                }
+        if let body = try? await send(path: "/luna/pc/track_v2", query: [
+            "track_id": trackID, "media_type": "track", "aid": "386088",
+            "device_platform": "web", "channel": "pc_web",
+        ], cookie: nil, userAgent: Self.browserAgent).0,
+           let content = Self.lyricContent(in: body), !content.isEmpty {
+            return Self.flattenKRC(content)
+        }
+        if let body = try? await send(host: "https://beta-luna.douyin.com",
+                                      path: "/luna/h5/seo_track", query: [
+            "track_id": trackID, "device_platform": "web",
+        ], cookie: "", userAgent: Self.browserAgent).0,
+           let content = Self.lyricContent(in: body), !content.isEmpty {
+            return Self.flattenKRC(content)
+        }
+        return nil
+    }
+
+    private static func lyricContent(in body: [String: Any]) -> String? {
+        let seo = body["seo_track"] as? [String: Any]
+        let data = body["data"] as? [String: Any]
+        let tracks = [body["track"], body["track_info"], seo?["track"], data?["track"]]
+            .compactMap { $0 as? [String: Any] }
+        let payloads = [body["lyric"], seo?["lyric"], data?["lyric"]]
+            .compactMap { $0 as? [String: Any] }
+            + tracks.compactMap { $0["lyric"] as? [String: Any] }
+        for payload in payloads {
+            if let content = payload["content"] as? String,
+               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return content
             }
         }
         return nil
@@ -841,7 +857,8 @@ final class QishuiMusicAPI: ObservableObject {
 
     // MARK: - Plain requests
 
-    private func send(path: String, query: [String: String] = [:], form: [String: String]? = nil,
+    private func send(host: String = "https://api.qishui.com",
+                      path: String, query: [String: String] = [:], form: [String: String]? = nil,
                       jsonPayload: [String: Any]? = nil,
                       cookie: String?, validatesBusiness: Bool = true,
                       userAgent: String? = nil) async throws -> ([String: Any], String) {
@@ -859,7 +876,7 @@ final class QishuiMusicAPI: ObservableObject {
                 "biz_trace_id": String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8)),
             ]) { _, current in current }
         }
-        var components = URLComponents(string: "https://api.qishui.com" + path)!
+        var components = URLComponents(string: host + path)!
         components.queryItems = parameters.sorted { $0.key < $1.key }.map { .init(name: $0.key, value: $0.value) }
         var request = URLRequest(url: components.url!)
         request.setValue(userAgent ?? "LunaPC/3.0.0(290101097)", forHTTPHeaderField: "User-Agent")

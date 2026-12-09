@@ -54,6 +54,7 @@ enum UnblockService {
         qqMid: String? = nil,
         qqMediaMid: String? = nil,
         kugouID: String? = nil,
+        qishuiID: String? = nil,
         quality: ThirdPartyAudioQuality = NetworkAudioQuality.thirdPartyPreferred,
         strict: Bool = false,
         excludedHosts: Set<String> = [],
@@ -74,7 +75,7 @@ enum UnblockService {
                     // user scripts participate when this is a name-based fallback.
                     if candidate != songSource { return isScriptSource(source) }
                     return isScriptSource(source)
-                        || canUse(source: source, songSource: candidate, neteaseID: neteaseID, qqMid: qqMid, kugouID: kugouID)
+                        || canUse(source: source, songSource: candidate, neteaseID: neteaseID, qqMid: qqMid, kugouID: kugouID, qishuiID: qishuiID)
                 }
             guard !sources.isEmpty else { continue }
 
@@ -86,6 +87,7 @@ enum UnblockService {
                 qqMid: qqMid,
                 qqMediaMid: qqMediaMid,
                 kugouID: kugouID,
+                qishuiID: qishuiID,
                 quality: quality,
                 strict: strict,
                 sources: sources
@@ -103,6 +105,7 @@ enum UnblockService {
                 qqMid: qqMid,
                 qqMediaMid: qqMediaMid,
                 kugouID: kugouID,
+                qishuiID: qishuiID,
                 quality: quality,
                 excludedHosts: excludedHosts
             )
@@ -129,6 +132,7 @@ enum UnblockService {
         qqMid: String?,
         qqMediaMid: String?,
         kugouID: String?,
+        qishuiID: String?,
         quality: ThirdPartyAudioQuality,
         strict: Bool,
         sources: [ThirdPartySource]
@@ -140,6 +144,7 @@ enum UnblockService {
             qqMid ?? "",
             qqMediaMid ?? "",
             kugouID ?? "",
+            qishuiID ?? "",
             name,
             artists,
             quality.rawValue,
@@ -248,6 +253,7 @@ enum UnblockService {
         qqMid: String?,
         qqMediaMid: String?,
         kugouID: String?,
+        qishuiID: String?,
         quality: ThirdPartyAudioQuality,
         excludedHosts: Set<String>
     ) async -> Resolved? {
@@ -271,6 +277,7 @@ enum UnblockService {
                             qqMid: qqMid,
                             qqMediaMid: qqMediaMid,
                             kugouID: kugouID,
+                            qishuiID: qishuiID,
                             preferredQuality: quality,
                             excludedHosts: excludedHosts
                         )
@@ -284,6 +291,7 @@ enum UnblockService {
                         qqMid: qqMid,
                         qqMediaMid: qqMediaMid,
                         kugouID: kugouID,
+                        qishuiID: qishuiID,
                         preferredQuality: quality,
                         excludedHosts: excludedHosts
                     )
@@ -299,7 +307,7 @@ enum UnblockService {
         }
     }
 
-    private static func canUse(source: ThirdPartySource, songSource: SongSource, neteaseID: Int, qqMid: String?, kugouID: String?) -> Bool {
+    private static func canUse(source: ThirdPartySource, songSource: SongSource, neteaseID: Int, qqMid: String?, kugouID: String?, qishuiID: String?) -> Bool {
         let expectedProvider = providerCode(for: songSource)
         if let provider = source.headers["source"], !provider.isEmpty, provider != expectedProvider {
             return false
@@ -309,6 +317,9 @@ enum UnblockService {
         }
         if songSource == .kugou {
             return kugouID?.isEmpty == false
+        }
+        if songSource == .qishui {
+            return qishuiID?.isEmpty == false
         }
         return neteaseID > 0
     }
@@ -327,6 +338,7 @@ enum UnblockService {
         qqMid: String?,
         qqMediaMid: String?,
         kugouID: String?,
+        qishuiID: String?,
         preferredQuality: ThirdPartyAudioQuality,
         excludedHosts: Set<String>
     ) async -> Resolved? {
@@ -347,6 +359,9 @@ enum UnblockService {
             songIDs = [kugouID]
         case .kuwo, .migu where neteaseID > 0:
             songIDs = [String(neteaseID)]
+        case .qishui:
+            guard let qishuiID, !qishuiID.isEmpty else { return nil }
+            songIDs = [qishuiID]
         default:
             return nil
         }
@@ -421,6 +436,7 @@ enum UnblockService {
         qqMid: String?,
         qqMediaMid: String?,
         kugouID: String?,
+        qishuiID: String?,
         preferredQuality: ThirdPartyAudioQuality,
         excludedHosts: Set<String>
     ) async -> Resolved? {
@@ -445,6 +461,9 @@ enum UnblockService {
             songIDs = [kugouID]
         case .kuwo, .migu where neteaseID > 0:
             songIDs = [String(neteaseID)]
+        case .qishui:
+            guard let qishuiID, !qishuiID.isEmpty else { return nil }
+            songIDs = [qishuiID]
         default:
             return nil
         }
