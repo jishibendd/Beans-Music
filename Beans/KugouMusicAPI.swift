@@ -1419,10 +1419,15 @@ final class KugouMusicAPI {
         // 高音质（Master/Hi-Res）无会员时各通道都可能只回状态不回地址；
         // 解析阶段就降到标准音质再试一轮，不要等 AVPlayer 失败才降级，
         // 更不能直接判定无法播放。
-        guard requestedQuality != .standard else { return nil }
-        let standardHashes = Self.qualityHashCandidates(primary: primary, qualityHashes: qualityHashes, quality: .standard)
-        guard !standardHashes.isEmpty else { return nil }
-        return try await songURL(hashes: standardHashes, albumAudioId: albumAudioId, albumId: albumId, quality: .standard)
+        // 漫游曲目 hash 可能过期/缺档：补齐元数据后按原音质再试一轮，不降音质。
+        if let completed = try? await completePlaybackMetadata(for: song) {
+            let refreshed = Self.qualityHashCandidates(primary: completed.kugouHash, qualityHashes: completed.kugouQualityHashes, quality: requestedQuality)
+            if refreshed != hashes || completed.kugouAlbumAudioId != albumAudioId {
+                BeansLogger.shared.log("酷狗元数据补齐重试：\(song.name) albumAudioId=\(completed.kugouAlbumAudioId ?? "无")", level: .info)
+                return try await songURL(hashes: refreshed, albumAudioId: completed.kugouAlbumAudioId, albumId: completed.kugouAlbumId, quality: requestedQuality)
+            }
+        }
+        return nil
     }
 
     func songURL(hash: String, albumAudioId: String?, albumId: String?) async throws -> String? {
@@ -1434,52 +1439,99 @@ final class KugouMusicAPI {
         let vipTypes = Self.vipTypeCandidates(auth.vipType, loggedIn: auth.isLoggedIn)
         var lastCode = 0
         var lastStatus = 0
-        for hash in hashes {
-            if let latest = try? await upstreamSongURLOnce(
-                hash: hash,
-                albumAudioId: albumAudioId,
-                albumId: albumId,
-                quality: quality
-            ), let url = latest.url, !url.isEmpty {
-                BeansLogger.shared.log("酷狗 KuGouMusicApi 播放地址命中：hash=\(hash.prefix(8))", level: .debug)
-                return url
-            }
-            for vipType in vipTypes {
-                guard let result = try? await songURLOnce(hash: hash, albumAudioId: albumAudioId, albumId: albumId, vipType: vipType) else {
-                    continue
-                }
-                lastCode = result.code
-                lastStatus = result.status
-                if let url = result.url, !url.isEmpty {
-                    if vipType != auth.vipType {
-                        BeansLogger.shared.log("酷狗播放地址命中：hash=\(hash.prefix(8)) vipType=\(vipType)", level: .debug)
-                    }
-                    return url
-                }
-            }
-            // 酷狗新版客户端使用 v5/url。旧版 i/v2 在部分新曲和会员曲目上
-            // 只返回 status，不返回播放地址，因此再尝试一次官方新版通道。
-            for vipType in vipTypes {
-                guard let v5 = try? await songURLV5Once(hash: hash, albumAudioId: albumAudioId, albumId: albumId, vipType: vipType, quality: quality) else {
-                    continue
-                }
-                lastCode = v5.code
-                lastStatus = v5.status
-                if let url = v5.url, !url.isEmpty {
-                    if vipType != auth.vipType {
-                        BeansLogger.shared.log("酷狗 v5 播放地址命中：hash=\(hash.prefix(8)) vipType=\(vipType)", level: .debug)
-                    }
-                    return url
-                }
-            }
-            let web = try await songURLWebOnce(hash: hash, albumAudioId: albumAudioId, albumId: albumId)
-            lastCode = web.code
-            lastStatus = web.status
-            if let url = web.url, !url.isEmpty { return url }
+        // 未验证/低档地址只作兜底：#25 把 upstream 通道放最前且不验证，
+        // 它返回非空假地址就挡住旧通道，漫游歌卡 0:00（此前正常）。
+        // 现在恢复旧通道优先，每条地址验证可播且实际音质达标才返回。
+        var fallback: (url: String, rank: Int)?
+        func consider(_ url: String, channel: String, served: BeansAudioQuality?) async -> String? {
+            let servedRank = served.map(Self.qualityRank) ?? -1
+            let wantedRank = Self.qualityRank(quality == .master ? .hires : quality)
+            let playable = await probePlayable(url)
+            BeansLogger.shared.log("酷狗取流候选：通道=\(channel) 实际音质=\(served?.rawValue ?? "未知") 目标=\(quality.rawValue) 可播验证=\(playable)", level: .info)
+            if playable, served == nil || servedRank >= wantedRank { return url }
+            if fallback == nil || servedRank > (fallback?.rank ?? -1) { fallback = (url, servedRank) }
+            return nil
         }
-        let vipTypeText = vipTypes.map(String.init).joined(separator: "/")
-        BeansLogger.shared.log("酷狗播放地址为空：hash候选=\(hashes.count) vipType=\(vipTypeText) 已登录=\(auth.isLoggedIn ? "是" : "否") token=\(auth.token.isEmpty ? "无" : "有") dfid=\(auth.dfid.isEmpty ? "无" : "有") status=\(lastStatus) code=\(lastCode)", level: .debug)
+        for hash in hashes {
+            for vipType in vipTypes {
+                guard let result = try? await songURLOnce(hash: hash, albumAudioId: albumAudioId, albumId: albumId, vipType: vipType) else { continue }
+                lastCode = result.code; lastStatus = result.status
+                if let url = result.url, !url.isEmpty,
+                   let hit = await consider(url, channel: "i/v2 vip\(vipType)", served: result.quality) { return hit }
+            }
+            for vipType in vipTypes {
+                guard let v5 = try? await songURLV5Once(hash: hash, albumAudioId: albumAudioId, albumId: albumId, vipType: vipType, quality: quality) else { continue }
+                lastCode = v5.code; lastStatus = v5.status
+                if let url = v5.url, !url.isEmpty,
+                   let hit = await consider(url, channel: "v5 vip\(vipType)", served: v5.quality) { return hit }
+            }
+            if let web = try? await songURLWebOnce(hash: hash, albumAudioId: albumAudioId, albumId: albumId) {
+                lastCode = web.code; lastStatus = web.status
+                if let url = web.url, !url.isEmpty,
+                   let hit = await consider(url, channel: "web", served: web.quality) { return hit }
+            }
+            if let latest = try? await upstreamSongURLOnce(hash: hash, albumAudioId: albumAudioId, albumId: albumId, quality: quality) {
+                lastStatus = latest.status; lastCode = latest.code
+                if let url = latest.url, !url.isEmpty,
+                   let hit = await consider(url, channel: "upstream3116", served: latest.quality) { return hit }
+            }
+        }
+        if let fallback {
+            BeansLogger.shared.log("酷狗取流兜底：无验证达标地址，用最佳候选 rank=\(fallback.rank)", level: .warn)
+            return fallback.url
+        }
+        BeansLogger.shared.log("酷狗播放地址为空：hash候选=\(hashes.count) albumAudioId=\(albumAudioId ?? "无") 已登录=\(auth.isLoggedIn) token=\(auth.token.isEmpty ? "无" : "有") status=\(lastStatus) code=\(lastCode)", level: .warn)
         return nil
+    }
+
+    private static func qualityRank(_ quality: BeansAudioQuality) -> Int {
+        switch quality {
+        case .standard: return 0
+        case .higher: return 1
+        case .exhigh: return 2
+        case .lossless: return 3
+        case .hires: return 4
+        case .master: return 5
+        }
+    }
+
+    /// 实际下发音质（看 extName/bitRate/sampleRate，不看请求档位）。
+    private static func playbackQuality(in response: [String: Any]) -> BeansAudioQuality? {
+        let file = response["data"] as? [String: Any] ?? response
+        let format = string(file["extName"] ?? file["extname"] ?? file["format"] ?? file["audio_format"]).lowercased()
+        var rate = double(file["bitRate"] ?? file["bitrate"] ?? file["bit_rate"])
+        if rate > 0, rate < 10000 { rate *= 1000 }
+        let sampleRate = double(file["sampleRate"] ?? file["sample_rate"] ?? file["samplerate"])
+        let bitDepth = int(file["bitDepth"] ?? file["bit_depth"] ?? file["bitdepth"])
+        if ["flac", "ape", "wav", "alac", "dff", "dsf"].contains(format) || rate > 400_000 {
+            return (sampleRate > 48000 || bitDepth > 16) ? .hires : .lossless
+        }
+        if rate > 0 {
+            if rate >= 256_000 { return .exhigh }
+            if rate >= 160_000 { return .higher }
+            return .standard
+        }
+        switch string(file["quality"] ?? file["audio_quality"]).lowercased() {
+        case "128", "standard": return .standard
+        case "320", "exhigh": return .exhigh
+        case "flac", "lossless", "sq": return .lossless
+        case "high", "hires", "hr": return .hires
+        default: return nil
+        }
+    }
+
+    /// Range 探测地址真能播：200/206、非 html/json、有数据。
+    private func probePlayable(_ urlString: String) async -> Bool {
+        guard let url = URL(string: urlString) else { return false }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 6
+        request.setValue("bytes=0-2047", forHTTPHeaderField: "Range")
+        request.setValue(androidUA, forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              [200, 206].contains(http.statusCode), !data.isEmpty else { return false }
+        let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        return !type.contains("text/html") && !type.contains("application/json")
     }
 
     /// KuGouMusicApi song_url：v5/url。QR 登录 token 属于概念版客户端
@@ -1491,11 +1543,11 @@ final class KugouMusicAPI {
         albumAudioId: String?,
         albumId: String?,
         quality requestedQuality: BeansAudioQuality
-    ) async throws -> (url: String?, status: Int, code: Int) {
+    ) async throws -> (url: String?, status: Int, code: Int, quality: BeansAudioQuality?) {
         let auth = KugouMusicAuth.shared
         auth.prepareDevice()
         let profiles = auth.isLoggedIn ? ["3116", "1005"] : ["1005"]
-        var last: (url: String?, status: Int, code: Int) = (nil, 0, 0)
+        var last: (url: String?, status: Int, code: Int, quality: BeansAudioQuality?) = (nil, 0, 0, nil)
         for profile in profiles {
             let params = Self.playbackParameters(
                 hash: hash, albumAudioId: albumAudioId, albumId: albumId,
@@ -1509,8 +1561,8 @@ final class KugouMusicAPI {
             let raw = Self.playbackURL(in: response.json)
             let status = Self.deepInt(response.json, names: ["status", "result"])
             let code = Self.deepInt(response.json, names: ["error_code", "errcode", "code"])
-            if !raw.isEmpty { return (raw, status, code) }
-            last = (nil, status, code)
+            if !raw.isEmpty { return (raw, status, code, Self.playbackQuality(in: response.json)) }
+            last = (nil, status, code, nil)
         }
         return last
     }
@@ -1552,7 +1604,7 @@ final class KugouMusicAPI {
     }
 
     /// 酷狗官方新版播放地址接口，参数结构与酷狗客户端的 v5/url 通道一致。
-    private func songURLV5Once(hash: String, albumAudioId: String?, albumId: String?, vipType: Int, quality requestedQuality: BeansAudioQuality) async throws -> (url: String?, status: Int, code: Int) {
+    private func songURLV5Once(hash: String, albumAudioId: String?, albumId: String?, vipType: Int, quality requestedQuality: BeansAudioQuality) async throws -> (url: String?, status: Int, code: Int, quality: BeansAudioQuality?) {
         let auth = KugouMusicAuth.shared
         var components = URLComponents(string: "\(gateway)/v5/url")!
         let quality: String
@@ -1605,16 +1657,16 @@ final class KugouMusicAPI {
         request.setValue(auth.mid, forHTTPHeaderField: "mid")
         request.setValue(auth.cookieHeader, forHTTPHeaderField: "Cookie")
         let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, 0, -1) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, 0, -1, nil) }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = Self.deepInt(json, names: ["status", "result"])
         let code = Self.deepInt(json, names: ["error_code", "errcode", "code"])
         let raw = Self.playbackURL(in: json)
-        return (raw.isEmpty ? nil : raw, status, code)
+        return (raw.isEmpty ? nil : raw, status, code, raw.isEmpty ? nil : Self.playbackQuality(in: json))
     }
 
     /// 网页播放通道。部分帐号登录态在移动端 tracker 返回 20006 时，网页接口仍会返回授权后的播放地址。
-    private func songURLWebOnce(hash: String, albumAudioId: String?, albumId: String?) async throws -> (url: String?, status: Int, code: Int) {
+    private func songURLWebOnce(hash: String, albumAudioId: String?, albumId: String?) async throws -> (url: String?, status: Int, code: Int, quality: BeansAudioQuality?) {
         let auth = KugouMusicAuth.shared
         var components = URLComponents(string: "https://wwwapi.kugou.com/yy/index.php")!
         var params: [String: String] = [
@@ -1635,12 +1687,12 @@ final class KugouMusicAPI {
         request.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer")
         request.setValue(auth.cookieHeader, forHTTPHeaderField: "Cookie")
         let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, 0, -1) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, 0, -1, nil) }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = Self.deepInt(json, names: ["status", "result"])
         let code = Self.deepInt(json, names: ["error_code", "errcode", "code"])
         let raw = Self.playbackURL(in: json)
-        return (raw.isEmpty ? nil : raw, status, code)
+        return (raw.isEmpty ? nil : raw, status, code, raw.isEmpty ? nil : Self.playbackQuality(in: json))
     }
 
     private func completePlaybackMetadata(for song: Song) async throws -> Song? {
@@ -1659,10 +1711,10 @@ final class KugouMusicAPI {
             let artistOK = song.artists.isEmpty || candidate.artists.contains(song.artists) || song.artists.contains(candidate.artists)
             let durationOK = targetDuration <= 0 || abs(candidate.duration - targetDuration) < 12
             return nameOK && artistOK && durationOK
-        } ?? candidates.first
+        }
     }
 
-    private func songURLOnce(hash: String, albumAudioId: String?, albumId: String?, vipType: Int) async throws -> (url: String?, status: Int, code: Int) {
+    private func songURLOnce(hash: String, albumAudioId: String?, albumId: String?, vipType: Int) async throws -> (url: String?, status: Int, code: Int, quality: BeansAudioQuality?) {
         let auth = KugouMusicAuth.shared
         let h = hash.uppercased()
         var comps = URLComponents(string: "https://trackercdn.kugou.com/i/v2/")!
@@ -1686,14 +1738,14 @@ final class KugouMusicAPI {
         request.setValue(androidUA, forHTTPHeaderField: "User-Agent")
         request.setValue(auth.cookieHeader, forHTTPHeaderField: "Cookie")
         let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, 0, -1) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (nil, 0, -1, nil) }
         var text = String(data: data, encoding: .utf8) ?? ""
         text = text.replacingOccurrences(of: "<!--KG_TAG_RES_START-->", with: "").replacingOccurrences(of: "<!--KG_TAG_RES_END-->", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return (nil, 0, -2) }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return (nil, 0, -2, nil) }
         let status = Self.deepInt(json, names: ["status"])
         let code = Self.deepInt(json, names: ["error_code", "errcode", "code"])
         let raw = Self.playbackURL(in: json)
-        return (raw.isEmpty ? nil : raw, status, code)
+        return (raw.isEmpty ? nil : raw, status, code, raw.isEmpty ? nil : Self.playbackQuality(in: json))
     }
 
     private func refreshMembershipStatusIfNeeded(force: Bool = false) async {
@@ -2300,8 +2352,11 @@ final class KugouMusicAPI {
         normalized["singername"] = raw["SingerName"] ?? raw["singername"] ?? normalized["singername"]
         normalized["album_name"] = raw["AlbumName"] ?? raw["album_name"]
         normalized["hash"] = raw["FileHash"] ?? raw["Hash"] ?? raw["hash"]
-        normalized["mixsongid"] = raw["MixSongID"] ?? raw["mixsongid"] ?? raw["audio_id"] ?? raw["audioid"] ?? raw["encrypt_id"]
-        normalized["audio_id"] = raw["audio_id"] ?? raw["audioid"] ?? raw["encrypt_id"]
+        // 漫游/推荐接口用 AlbumAudioID/MixSongID 命名；此前没归一化，
+        // mapTrack 退到 songid/id 当 album_audio_id，v5 请求带错 ID 被拒/给试听。
+        normalized["album_audio_id"] = raw["AlbumAudioID"] ?? raw["MixSongID"] ?? raw["album_audio_id"] ?? raw["albumAudioId"]
+        normalized["mixsongid"] = raw["MixSongID"] ?? raw["mixsongid"] ?? raw["mix_song_id"]
+        normalized["audio_id"] = raw["audio_id"] ?? raw["Audioid"] ?? raw["audioid"] ?? raw["encrypt_id"]
         normalized["album_id"] = raw["AlbumID"] ?? raw["album_id"]
         normalized["duration"] = raw["Duration"] ?? raw["duration"] ?? raw["timeLen"] ?? raw["timelength"]
         normalized["album_sizable_cover"] = raw["Image"] ?? raw["ImageUrl"] ?? raw["AlbumImg"] ?? raw["album_sizable_cover"]
@@ -2454,9 +2509,9 @@ final class KugouMusicAPI {
             ("standard", string(raw["128hash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"] ?? trans["ogg_128_hash"])),
             // 高档 hash 缺失就留空：此前回退到 raw hash（128 档文件），再配
             // quality=high 请求，服务端回假/试听地址，表现为 Master 卡 0:00。
-            ("exhigh", string(raw["320hash"] ?? raw["HQFileHash"] ?? trans["ogg_320_hash"])),
-            ("lossless", string(raw["sqhash"] ?? raw["SQFileHash"] ?? raw["flac_hash"])),
-            ("hires", string(raw["hrhash"] ?? raw["high_hash"] ?? raw["hash_high"])),
+            ("exhigh", string(raw["320hash"] ?? raw["HQFileHash"] ?? raw["HQHash"] ?? trans["ogg_320_hash"])),
+            ("lossless", string(raw["sqhash"] ?? raw["SQFileHash"] ?? raw["flac_hash"] ?? raw["SQHash"] ?? trans["sqhash"])),
+            ("hires", string(raw["hrhash"] ?? raw["high_hash"] ?? raw["hash_high"] ?? raw["ResFileHash"] ?? raw["HiResHash"] ?? trans["high_hash"])),
         ]
         var result: [String: String] = [:]
         for (key, value) in values where !value.isEmpty {

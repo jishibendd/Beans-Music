@@ -866,19 +866,31 @@ final class QQMusicAPI {
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
         let fallbackBRs = Self.qqBRChain(for: quality)
+        // 凭证候选逐个试同一档：首选凭证失效/不被 vkey 识别时换下一个，
+        // 不要直接降档（VIP 账号降到标准就是这么来的）。
+        let candidates = qqAuth.isLoggedIn && !qqAuth.loginKeyCandidates.isEmpty
+            ? qqAuth.loginKeyCandidates
+            : [(name: "none", value: loginKey)]
+        BeansLogger.shared.log("QQ 取流：设置音质=\(quality.rawValue) 链=\(fallbackBRs.joined(separator: ">")) 登录=\(qqAuth.isLoggedIn) 凭证=[\(candidates.map { $0.name }.joined(separator: ","))] mediaMid=\(resolvedMediaMid == songmid ? "同songmid" : "独立") 按网络=\(UserDefaults.standard.bool(forKey: NetworkAudioQuality.connectionAwareKey))", level: .info)
         var attemptedBRs: [String] = []
         for br in fallbackBRs {
             attemptedBRs.append(br)
-            if let url = try await vkeyURL(
-                songmid: songmid,
-                mediaMid: resolvedMediaMid,
-                br: br,
-                uin: uin,
-                loginKey: loginKey,
-                guid: guid,
-                qqAuth: qqAuth
-            ) {
-                return SongURLResult(url: url, br: br, attemptedBRs: attemptedBRs)
+            for candidate in candidates {
+                if let url = try await vkeyURL(
+                    songmid: songmid,
+                    mediaMid: resolvedMediaMid,
+                    br: br,
+                    uin: uin,
+                    loginKey: candidate.value,
+                    loginKeyName: candidate.name,
+                    guid: guid,
+                    qqAuth: qqAuth
+                ) {
+                    BeansLogger.shared.log("QQ 取流命中：br=\(br) 凭证=\(candidate.name)", level: .info)
+                    return SongURLResult(url: url, br: br, attemptedBRs: attemptedBRs)
+                }
+                // 标准档免费可播，凭证再换也没意义，避免无谓请求。
+                if br == "M500" || br == "C400" { break }
             }
         }
         return nil
@@ -913,7 +925,7 @@ final class QQMusicAPI {
     }
 
     /// 单次 vkey 请求（GET musicu.fcg，data 参数格式与 wp_MusicApi 完全一致）
-    private func vkeyURL(songmid: String, mediaMid: String?, br: String, uin: String, loginKey: String, guid: String, qqAuth: QQMusicAuth) async throws -> String? {
+    private func vkeyURL(songmid: String, mediaMid: String?, br: String, uin: String, loginKey: String, loginKeyName: String = "?", guid: String, qqAuth: QQMusicAuth) async throws -> String? {
         // 音质与扩展名：M500/M800 为 mp3，F000（无损）为 flac
         let ext: String
         if br.hasPrefix("F") || br == "RS01" {
@@ -986,6 +998,9 @@ final class QQMusicAPI {
               let reqData = req["data"] as? [String: Any],
               let infos = reqData["midurlinfo"] as? [[String: Any]] else { return nil }
         let playableInfos = infos.filter { ($0["purl"] as? String)?.isEmpty == false }
+        let echoedUin = reqData["uin"].map { ($0 as? String) ?? String(Self.integerValue($0)) } ?? "无"
+        let resultCodes = infos.map { Self.integerValue($0["result"]) }
+        BeansLogger.shared.log("QQ vkey：br=\(br) 凭证=\(loginKeyName) 回显uin=\(echoedUin.isEmpty ? "空(凭证未被识别)" : echoedUin) purl=\(playableInfos.count)/\(infos.count) result=\(resultCodes)", level: playableInfos.isEmpty ? .warn : .debug)
         guard !playableInfos.isEmpty else {
             return nil
         }

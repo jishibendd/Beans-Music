@@ -94,20 +94,25 @@ final class QQMusicAuth: ObservableObject {
 
     /// g_tk（写操作接口签名；QQ/微信登录均优先使用音乐域凭证）。
     var gtk: Int {
-        let key = cookies["qqmusic_key"]
-            ?? cookies["qm_keyst"]
-            ?? cookies["wxskey"]
-            ?? cookies["p_skey"]
-            ?? cookies["skey"]
-            ?? ""
+        let key = ["qqmusic_key", "qm_keyst", "wxskey", "p_skey", "skey"]
+            .compactMap { cookies[$0] }.first { !$0.isEmpty } ?? ""
         return key.isEmpty ? 5381 : Self.hash5381(key)
     }
 
-    /// 播放接口 authst。QQ vkey 优先识别音乐域凭证，p_skey 仅作旧登录态兜底。
-    var loginKey: String {
-        cookies["qm_keyst"] ?? cookies["qqmusic_key"] ?? cookies["music_key"]
-            ?? cookies["wxskey"] ?? cookies["musickey"] ?? cookies["p_skey"] ?? ""
+    /// 播放接口 authst 候选（名称, 值）：跳过空值、去重。
+    /// 此前 `cookies["qm_keyst"] ?? ...` 在 qm_keyst 为空字符串时直接返回空，
+    /// authst 没带上，VIP 也只给标准音质；某个旧凭证失效时也要能换下一个试，
+    /// 不能一档失败就逐档降到 M500。
+    var loginKeyCandidates: [(name: String, value: String)] {
+        var seen = Set<String>()
+        return ["qm_keyst", "qqmusic_key", "music_key", "musickey", "wxskey", "wx_skey", "p_skey"]
+            .compactMap { name -> (name: String, value: String)? in
+                guard let value = cookies[name], !value.isEmpty, seen.insert(value).inserted else { return nil }
+                return (name, value)
+            }
     }
+
+    var loginKey: String { loginKeyCandidates.first?.value ?? "" }
 
     /// 发给 u.y.qq.com 的 Cookie 串（含 qqmusic_key 时 VIP 歌曲播放成功率最高）
     var cookieHeader: String {
