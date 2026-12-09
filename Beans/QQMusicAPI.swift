@@ -916,7 +916,7 @@ final class QQMusicAPI {
     private func vkeyURL(songmid: String, mediaMid: String?, br: String, uin: String, loginKey: String, guid: String, qqAuth: QQMusicAuth) async throws -> String? {
         // 音质与扩展名：M500/M800 为 mp3，F000（无损）为 flac
         let ext: String
-        if br.hasPrefix("F") {
+        if br.hasPrefix("F") || br == "RS01" {
             ext = "flac"
         } else if br.hasPrefix("C") {
             ext = "m4a"
@@ -942,17 +942,18 @@ final class QQMusicAPI {
             "loginflag": qqAuth.isLoggedIn ? 1 : 0,
             "platform": "20",
         ]
+        // VIP 识别靠 comm.authst（qm_keyst/qqmusic_key）+ ct=19，与 Coda 一致。
+        // 此前 loginKey 传进来却从未发送，QQ 把请求当未登录：F000/M800 返回空，
+        // 只剩免费的 M500，于是 VIP 账号全部只播标准音质。
         var comm: [String: Any] = [
             "uin": Int(uin) ?? 0,
             "format": "json",
-            // 会员账号的 vkey 请求仍使用新版 musicu 参数结构；
-            // 登录身份通过 Cookie + loginUin 传递，ct 固定为 24 可兼容 QQ/微信登录态。
-            "ct": 24,
+            "ct": loginKey.isEmpty ? 24 : 19,
             "cv": 0,
             "g_tk": qqAuth.gtk,
         ]
+        if !loginKey.isEmpty { comm["authst"] = loginKey }
         let payload: [String: Any] = [
-            "loginUin": uin,
             "comm": comm,
             "req": [
                 "module": "CDN.SrfCdnDispatchServer",
@@ -990,8 +991,9 @@ final class QQMusicAPI {
         }
         let sips = reqData["sip"] as? [String] ?? []
         let cdnBases = Self.qqCDNBases(from: sips)
-        var unverifiedCandidate: String?
-        var sawIndeterminateProbe = false
+        var unverifiedCandidates: [String] = []
+        var forbiddenByFile: [String: Int] = [:]
+        var hostsByFile: [String: Int] = [:]
         for info in playableInfos {
             guard let purl = info["purl"] as? String, !purl.isEmpty else { continue }
             let candidateURLs: [String]
@@ -1006,15 +1008,16 @@ final class QQMusicAPI {
             }
             for candidate in candidateURLs {
                 guard let url = URL(string: candidate) else { continue }
-                unverifiedCandidate = unverifiedCandidate ?? candidate
-                switch await probeAudioURL(url, cookie: qqAuth.isLoggedIn ? qqAuth.cookieHeader : "") {
+                hostsByFile[url.lastPathComponent, default: 0] += 1
+                if !unverifiedCandidates.contains(candidate) { unverifiedCandidates.append(candidate) }
+                switch await probeAudioURL(url, cookie: "") { // 播放器不带 Cookie，探测也不带
                 case .playable:
                     return candidate
                 case .forbidden:
+                    forbiddenByFile[url.lastPathComponent, default: 0] += 1
                     continue
                 case .indeterminate:
-                    sawIndeterminateProbe = true
-                    unverifiedCandidate = unverifiedCandidate ?? candidate
+                    continue
                 }
             }
         }
@@ -1026,8 +1029,13 @@ final class QQMusicAPI {
         // downgraded every QQ song before AVPlayer ever saw it. Hand the
         // best candidate to AVPlayer; only a real item failure / stall
         // (PlayerManager) moves to the next BR.
-        _ = sawIndeterminateProbe
-        return unverifiedCandidate
+        // 某文件名被 >=2 个节点明确拒绝（或唯一节点拒绝）才算假地址，返回 nil
+        // 让上层立刻试下一档，而不是把假 F000 交给播放器卡 0:00 再逐档重试。
+        // 只是超时/不支持 Range 的候选仍交给 AVPlayer（原版 Master 行为）。
+        return unverifiedCandidates.first { candidate in
+            guard let file = URL(string: candidate)?.lastPathComponent else { return false }
+            return (forbiddenByFile[file] ?? 0) < min(2, hostsByFile[file] ?? 1)
+        }
     }
 
     private enum AudioProbeResult {
@@ -1079,7 +1087,8 @@ final class QQMusicAPI {
         switch quality {
         case .standard: return "M500"
         case .higher, .exhigh: return "M800"
-        case .lossless, .hires, .master: return "F000"
+        case .lossless: return "F000"
+        case .hires, .master: return "RS01"
         }
     }
 
@@ -1088,7 +1097,8 @@ final class QQMusicAPI {
         switch quality {
         case .standard: return ["M500", "C400"]
         case .higher, .exhigh: return ["M800", "M500", "C400"]
-        case .lossless, .hires, .master: return ["F000", "M800", "M500", "C400"]
+        case .lossless: return ["F000", "M800", "M500", "C400"]
+        case .hires, .master: return ["RS01", "F000", "M800", "M500", "C400"]
         }
     }
 

@@ -317,6 +317,7 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         if let br = activeQQOfficialBR {
             switch br {
+            case "RS01": return "Hi-Res"
             case "F000": return beansLocalized("无损", "Lossless")
             case "M800": return beansLocalized("高品质", "High")
             default: return beansLocalized("标准", "Standard")
@@ -1365,7 +1366,7 @@ final class PlayerManager: NSObject, ObservableObject {
             return true
         }
 
-        let officialBRs = ["F000", "M800", "M500", "C400"]
+        let officialBRs = ["RS01", "F000", "M800", "M500", "C400"]
         var attempted = attemptedQQOfficialBRsBySong[song.identityKey] ?? []
         if let activeQQOfficialBR { attempted.insert(activeQQOfficialBR) }
         // 只向下重试：M800 失败后先试 F000（更高）只会再失败一次，
